@@ -236,6 +236,7 @@ using namespace std;
 		delete[] data;
 	}
 
+	// Reads one projection at a time and computes the range of the stack and the mean of each projection
 	template <typename voxelType>
 	void MRCStack::getDataRange(ifstream& infile)
 	{
@@ -243,16 +244,83 @@ using namespace std;
 		mDataMin = FLT_MAX;
 		mDataMean = 0.0;
 
-		for(size_t i=0; i<(size_t)mHeaderMRC.ny * (size_t)mHeaderMRC.nx * (size_t)mHeaderMRC.nz;  i++)
+		size_t projectionSize = (size_t)mHeaderMRC.ny * (size_t)mHeaderMRC.nx;
+		std::vector<voxelType> projection(projectionSize);
+		mProjectionMeans.resize(mHeaderMRC.nz);
+
+		double stackSum = 0.0;
+
+		for(int z=0; z<mHeaderMRC.nz; z++)
 		{
-			voxelType value;
-			infile.read(reinterpret_cast<char*>(&value), sizeof(voxelType));
-			mDataMax=std::max((float)value,mDataMax);
-			mDataMin=std::min((float)value,mDataMin);
-			mDataMean+=(float)value;
+			infile.read(reinterpret_cast<char*>(projection.data()), projectionSize*sizeof(voxelType));
+
+			double projectionSum = 0.0;
+			for(size_t i=0; i<projectionSize; i++)
+			{
+				float value = (float)projection[i];
+				mDataMax=std::max(value,mDataMax);
+				mDataMin=std::min(value,mDataMin);
+				projectionSum+=value;
+			}
+
+			mProjectionMeans[z]=(float)(projectionSum/(double)projectionSize);
+			stackSum+=projectionSum;
 		}
 
-		mDataMean=mDataMean/((float)mHeaderMRC.ny * (float)mHeaderMRC.nx * (float)mHeaderMRC.nz);
+		mDataMean=(float)(stackSum/((double)projectionSize * (double)mHeaderMRC.nz));
+	}
+
+	/* Reads the region (aX, aY, aWidth, aHeight) of one projection row by row. The stack has to be kept open.
+	 */
+	void MRCStack::readRegion(float* aData, unsigned int aProjectionIndex, int aX, int aY, int aWidth, int aHeight)
+	{
+		switch(mHeaderMRC.mode)
+		{
+			case 0: readRegionRows<unsigned char>(aData,aProjectionIndex,aX,aY,aWidth,aHeight);
+					break;
+			case 1: readRegionRows<signed short>(aData,aProjectionIndex,aX,aY,aWidth,aHeight);
+					break;
+			case 2: readRegionRows<float>(aData,aProjectionIndex,aX,aY,aWidth,aHeight);
+					break;
+			case 6: readRegionRows<unsigned short>(aData,aProjectionIndex,aX,aY,aWidth,aHeight);
+					break;
+			default: throw ExceptionFileFormat();
+					break;
+		}
+	}
+
+	template <typename voxelType>
+	void MRCStack::readRegionRows(float* aData, unsigned int aProjectionIndex, int aX, int aY, int aWidth, int aHeight)
+	{
+		if(!mKeepOpen)
+		{
+			throw ExceptionFileOpen(mStackName);
+		}
+
+		std::vector<voxelType> row(aWidth);
+		size_t dataStart = sizeof(MRCHeader) + mHeaderMRC.extra;
+
+		for(int y=0; y<aHeight; y++)
+		{
+			size_t offset = (size_t)aProjectionIndex*mProjectionSize + (size_t)(aY+y)*mHeaderMRC.nx + aX;
+
+			mStackFile.clear();
+			mStackFile.seekg(dataStart + offset*sizeof(voxelType));
+			mStackFile.read(reinterpret_cast<char*>(row.data()), aWidth*sizeof(voxelType));
+
+			if (!mStackFile.good())
+			{
+				throw ExceptionFileOpen(mStackName);
+			}
+
+			for(int x=0; x<aWidth; x++)
+				aData[(size_t)y*aWidth+x]=(float)row[x];
+		}
+	}
+
+	float MRCStack::getProjectionMean(unsigned int aProjectionIndex)
+	{
+		return mProjectionMeans[aProjectionIndex];
 	}
 
 	novaCTF::Vec3ui MRCStack::getResolution()

@@ -7,11 +7,16 @@
     #include <algorithm>
 
 
-        Geometry::Geometry(MRCStack& aStack,novaCTF::Vec3ui volumeResolution, string aTiltAnglesFileName, float aXAxisTiltAngle, Vec2f zShift, float additionalTilt)
+        Geometry::Geometry(MRCStack& aStack, ParameterSetup& aParams, TiltSeries& aTiltSeries)
         {
             GeomHeader* header=aStack.getHeader();
 
-            mXAxisTiltAngle = -aXAxisTiltAngle/180.f*M_PI;
+            novaCTF::Vec3ui volumeResolution = aParams.VolumeDimensions();
+            Vec2f zShift = aParams.ZShift();
+            float additionalTilt = aParams.Offset().x;
+
+            mXAxisTiltInDegrees = aTiltSeries.getXAxisTilt();
+            mXAxisTiltAngle = -mXAxisTiltInDegrees/180.f*M_PI;
 
             mDetector = novaCTF::makeVec3f(-0.5,-0.5,-1.f);
             mSource = novaCTF::makeVec3f(-0.5,-0.5,1.f);
@@ -23,11 +28,24 @@
             novaCTF::expand2Vec3f(&mHorizontalPitch,&header->mHorizontalPitch);
             novaCTF::expand2Vec3f(&mVerticalPitch,&header->mVerticalPitch);
 
-            //load tilt angles from given file
-            mTiltAngles.resize(header->mDepth);
-            loadTiltAngles(aTiltAnglesFileName);
+            //tilt angles and alignment from the input (IMOD files or Warp XML)
+            mTiltAngles = aTiltSeries.getTiltAngles();
+            mAlignment = aTiltSeries.getAlignment();
+            mZFactors = aTiltSeries.getZFactors();
+            mExcludedProjections = aTiltSeries.getExcludedProjections();
 
             pretilt=additionalTilt;
+
+            //projection model
+            mAxisOffset = aParams.Offset().y;
+            mZShift = zShift;
+            mVolumeResolution = volumeResolution;
+            mAlignedImageResolution = aParams.AlignedImageDimensions();
+            mBinning = aParams.UnbinnedPixelsPerVoxel();
+            mRawScale = 1.0f/aParams.StackScale();
+            mRawImageCenter = aTiltSeries.getImageCenter();
+            mVolumeCenter = aTiltSeries.getVolumeCenter();
+            mBeamDirection = aTiltSeries.getBeamDirection();
 
             //volume
             mVoxelSize.x = 1.0f;
@@ -101,7 +119,10 @@
                 float maxDifferenceInZ = -FLT_MAX;
                 for(unsigned int i = 0; i<mTiltAngles.size();i++)
                 {
-                    float maxTiltAngleInDegrees=mTiltAngles[i]/180.f*M_PI;
+                    if(mExcludedProjections.count(i)>0)
+                        continue;
+
+                    float maxTiltAngleInDegrees=(mTiltAngles[i]+pretilt)/180.f*M_PI;
                     Vec3f cornerTR = mSetup.c_bBoxMaxComplete;
                     Vec3f cornerBL = mSetup.c_bBoxMinComplete;
                     Vec3f cornerBR = mSetup.c_bBoxMinComplete;
@@ -268,6 +289,110 @@
             }
 
             infile.close();
+        }
+
+        /* Reads the IMOD .xf file with one line per projection: a11 a12 a21 a22 dx dy. The transform maps the raw image
+         * to the aligned image (coordinates relative to the image centers, unbinned pixels). Without the file the raw
+         * images are taken as aligned.
+         */
+        void Geometry::loadAlignment(string aAlignmentFileName)
+        {
+            mAlignment.assign(mTiltAngles.size(), std::vector<float>{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f});
+
+            if(aAlignmentFileName.empty())
+            {
+                cout << "No AlignmentFile given: the input projections are taken as aligned." << endl;
+                return;
+            }
+
+            ifstream infile;
+            infile.open(aAlignmentFileName.c_str());
+
+            if (!infile.good())
+            {
+                throw ExceptionFileOpen(aAlignmentFileName);
+            }
+
+            for(size_t i = 0; i<mAlignment.size();i++)
+            {
+                for(size_t j = 0; j<6; j++)
+                    infile >> mAlignment[i][j];
+
+                if(infile.fail())
+                {
+                    cout << "The alignment file " << aAlignmentFileName << " contains fewer transforms than the number of projections (" << mAlignment.size() << ")!" << endl;
+                    exit(EXIT_FAILURE);
+                }
+            }
+
+            infile.close();
+        }
+
+        /* Global projection model of one projection, see TiltModel. The formulas for the volume center correspond to
+         * the previous backprojection (IMOD tilt): the rotation center comes from the input (TiltSeries, including SHIFT
+         * in IMOD mode) and is shifted by the tilt axis offset.
+         */
+        novaCTF::TiltModel Geometry::tiltModel(unsigned int aProjectionIndex)
+        {
+            novaCTF::TiltModel model;
+
+            float tiltAngle = (mTiltAngles[aProjectionIndex] + pretilt)/180.f*M_PI;
+            model.cosBeta = cos(tiltAngle);
+            model.sinBeta = -sin(tiltAngle);
+
+            float xAxisTilt = mXAxisTiltInDegrees/180.f*M_PI;
+            model.cosAlpha = cos(xAxisTilt);
+            model.sinAlpha = sin(xAxisTilt);
+
+            // tilt negates the z factors of the file
+            model.zFactorX = -mZFactors[aProjectionIndex][0];
+            model.zFactorY = -mZFactors[aProjectionIndex][1];
+
+            model.centerX = mVolumeCenter.x + mAxisOffset;
+            model.centerY = mVolumeCenter.y;
+            model.centerZ = mVolumeCenter.z;
+            model.projectedOffsetX = mAxisOffset;
+            model.alignedWidth = (float)mAlignedImageResolution.x;
+            model.alignedHeight = (float)mAlignedImageResolution.y;
+            model.beamDirection = mBeamDirection;
+            model.binning = mBinning;
+
+            std::vector<float>& xf = mAlignment[aProjectionIndex];
+            float determinant = xf[0]*xf[3] - xf[1]*xf[2];
+
+            if(determinant==0.0f)
+            {
+                cout << "The alignment transform of projection " << aProjectionIndex+1 << " cannot be inverted!" << endl;
+                exit(EXIT_FAILURE);
+            }
+
+            model.invA11 = xf[3]/determinant;
+            model.invA12 = -xf[1]/determinant;
+            model.invA21 = -xf[2]/determinant;
+            model.invA22 = xf[0]/determinant;
+            model.shiftX = xf[4];
+            model.shiftY = xf[5];
+
+            model.rawScale = mRawScale;
+            model.rawCenterX = mRawImageCenter.x;
+            model.rawCenterY = mRawImageCenter.y;
+
+            return model;
+        }
+
+        /* Defocus planes of generateFocusGrid in closed form: the plane boundaries are perpendicular to the beam, spaced
+         * by the stripe size and centered on the volume.
+         */
+        novaCTF::PlaneGrid Geometry::planeGrid(unsigned int numberOfParts, VolumeThickness volumeThickness)
+        {
+            novaCTF::PlaneGrid grid;
+
+            grid.numberOfPlanes = (int)numberOfParts;
+            grid.stripeSize = computeVolumeThickness(volumeThickness)/numberOfParts;
+            grid.startBoundary = -(int)numberOfParts/2+1;
+            grid.centerShift = ((numberOfParts%2)==0) ? 0.0f : 0.5f;
+
+            return grid;
         }
 
         novaCTF::Vec2f Geometry::projectPointOnDetector(Vec3f point)

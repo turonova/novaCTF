@@ -9,17 +9,9 @@
 #include <string>
 #include <vector>
 #include <ctime>
+#include <exception>
 #include "parameterSetup.h"
-#include "mrcStack.h"
-#include "exception.h"
-#include "volumeIO.h"
-
-#include "fftRoutines.h"
-
-#include "defocus.h"
-#include "filterProjections.h"
 #include "ctf3d.h"
-#include "ctfCorrection.h"
 
 using namespace std;
 
@@ -71,41 +63,17 @@ int main (int argc, const char* argv[]) {
 
     cout << "...done" <<  endl << endl;
 
-    if(params.Algorithm()=="3dctf")
+    try
     {
         cout << "Starting WBP reconstruction with 3D-CTF correction." << endl << endl;
-        CTF3d* newRec = new CTF3d(params);
-        newRec->run();
+        CTF3d newRec(params);
+        newRec.run();
         cout << "Reconstruction finished successfully! \n Required time: " << dateAndTimeStamp(startTime) << endl;
-        delete newRec;
     }
-    else if(params.Algorithm()=="defocus")
+    catch(std::exception& e)
     {
-        cout << "Starting computation of defocus." << endl << endl;
-        Defocus* newRec = new Defocus(params);
-        newRec->run();
-        cout << "Finished successfully! \n Required time: " << dateAndTimeStamp(startTime) << endl;
-        delete newRec;
-    }
-    else if(params.Algorithm()=="filterProjections")
-    {
-        cout << "Starting filtering projections." << endl << endl;
-        FilterProjections* newRec = new FilterProjections(params);
-        newRec->run();
-        cout << "Filtering of projections finished successfully! \n Required time: " << dateAndTimeStamp(startTime) << endl;
-        delete newRec;
-    }
-    else if(params.Algorithm()=="ctfCorrection")
-    {
-        cout << "Starting CTF correction." << endl << endl;
-        CTFCorrection* newRec = new CTFCorrection(params);
-        newRec->run();
-        cout << "CTF correction finished successfully! \n Required time: " << dateAndTimeStamp(startTime) << endl;
-        delete newRec;
-    }
-    else
-    {
-        cout << "An algorithm was not specified! Use -Algorithm defocus/ctfCorrection/filterProjections/3dctf option to specify the algorithm you want to use." << endl << endl;
+        cout << e.what() << endl;
+        return EXIT_FAILURE;
     }
 
     return 0;

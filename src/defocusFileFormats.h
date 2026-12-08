@@ -9,26 +9,30 @@ using namespace std;
 using namespace novaCTF;
 
 
+/* Reads defocus files. getValues returns for each projection: defocus #1, defocus #2 (in the given units),
+ * azimuth of astigmatism in degrees and phase shift in radians.
+ */
 class DefocusFileFormat
 {
 public:
 
     static DefocusFileFormat* createFileFormat(string fileFormatName);
+    virtual ~DefocusFileFormat() {}
     virtual void read(string fileName, ProjectionSet& projSet) = 0;
     virtual void getValues(std::vector<std::vector<float>>& values, ProjectionSet& projSet, std::string units) = 0;
-    virtual void writeWithShiftedDefocii(std::vector<std::vector<float>>& newValues, string fileName, ProjectionSet& projSet, std::string units) = 0;
 };
 
 
-class CTFFind4: public DefocusFileFormat
+// Output of CTFFIND4 and CTFFIND5 (same first five columns, CTFFIND5 adds further columns)
+class CTFFind: public DefocusFileFormat
 {
 public:
+    CTFFind(unsigned int aMinimumNumberOfColumns);
     void read(string fileName, ProjectionSet& projSet);
     void getValues(std::vector<std::vector<float>>& values, ProjectionSet& projSet, std::string units);
     void writeWithShiftedDefocii(std::vector<std::vector<float>>& newValues, string fileName, ProjectionSet& projSet, std::string units);
 private:
-    void skipComments(ifstream& infile);
-
+    unsigned int minimumNumberOfColumns;
     std::vector<std::vector<float>> originalValues;
 };
 
@@ -66,3 +70,12 @@ private:
     bool containsPhaseShift;
 };
 
+// Plain text: one line per projection with defocus #1, defocus #2 (Angstroms) and astigmatism angle (degrees), or only one defocus value
+class TextDefocus: public DefocusFileFormat
+{
+public:
+    void read(string fileName, ProjectionSet& projSet);
+    void getValues(std::vector<std::vector<float>>& values, ProjectionSet& projSet, std::string units);
+private:
+    std::vector<std::vector<float>> originalValues;
+};

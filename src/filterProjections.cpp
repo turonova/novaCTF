@@ -1,185 +1,196 @@
 #include "filterProjections.h"
 #include "common.h"
-#include "volumeIO.h"
 #include <math.h>
+#include <cmath>
 #include <algorithm>
 #include <float.h>
-#include <sstream>
-#include "exception.h"
-#include <fstream>
-#include "fftRoutines.h"
+#include <iostream>
 
 using namespace novaCTF;
 using namespace std;
 
 
 
-FilterProjections::FilterProjections(ParameterSetup& aParams)
+FilterProjections::FilterProjections(ParameterSetup& aParams, std::vector<float>& aAnglesInDegrees, int aReferenceWidth)
 {
     params=aParams;
-    inputStack = new MRCStack(params.InputStackName(),true,false, params.KeepFilesOpen());
-}
 
-FilterProjections::~FilterProjections()
-{
-    delete inputStack;
-}
+    projRes.x = aReferenceWidth;
 
-void FilterProjections::run()
-{
-    initParameters();
-    filter();
-
-    VolumeIO::writeMRCStack(inputStack->getStackHeader(),filteredProjections,params.OutputFilename(),inputStack->getExtraData());
-
-}
-
-void FilterProjections::loadTiltAngles()
-{
-    ifstream infile;
-    infile.open(params.TiltAnglesFilename().c_str());
-
-    if (!infile.good())
-    {
-        throw ExceptionFileOpen(params.TiltAnglesFilename());
-    }
-
-    if(params.StackOrientation()==novaCTF::VolumeRotation::ALONG_XY)
-        numberOfAngles = inputStack->getResolution().z;
-    else
-        numberOfAngles = inputStack->getResolution().y;
-
+    numberOfAngles = aAnglesInDegrees.size();
     angles.resize(numberOfAngles);
 
     float degreesToRadiansFactor = M_PI/180.0;
 
     for(size_t i = 0; i<numberOfAngles;i++)
     {
-        infile >>angles[i];
-        angles[i]=-degreesToRadiansFactor*(angles[i]);
+        angles[i]=-degreesToRadiansFactor*(aAnglesInDegrees[i]);
     }
 
-    infile.close();
+    initParameters();
+}
+
+FilterProjections::~FilterProjections()
+{
+}
+
+std::vector<float>& FilterProjections::getRadialFilter()
+{
+    return radialFilter;
+}
+
+int FilterProjections::tableLength()
+{
+    return paddedResX/2;
+}
+
+int FilterProjections::referenceLength()
+{
+    return projRes.x+npad;
+}
+
+// Set up padding: 10% of X size or minimum of 16, max of 50
+int FilterProjections::padding(int size)
+{
+    return min(50, 2 * max(8, size / 20));
 }
 
 void FilterProjections::initParameters()
 {
-    projRes.x = (int) inputStack->getResolution().x;
-    projRes.y = (int) inputStack->getResolution().y;
-    projRes.z = (int) inputStack->getResolution().z;
+    npad = padding(projRes.x);
+    paddedResX=2*((projRes.x+npad)/2+1);		//storage of the complex half spectrum of the padded line
 
-    // Set up padding: 10% of X size or minimum of 16, max of 50
-    npad = min(50, 2 * max(8, projRes.x / 20));
-    paddedResX=projRes.x+npad+2;				//2 is because of FFT routines here
-
-    loadTiltAngles();
-
-    // Set up radial weighting
-    int irmax;
-    int ifall;
-
-    if(params.UseRadialFilter())
+    if(params.UseOverlapWeighting())
     {
-      irmax=params.RadialCutOff();
-      ifall=params.RadialFallOff();
-      if(irmax==0)  //this is little bit weird - this can happen if cutoff is smaller than 0.5 due to int cast
-          irmax=projRes.x*params.RadialCutOff();
-
-      if(ifall==0)
-          ifall=projRes.x*params.RadialFallOff();
+        overlapWeighting();
     }
-    else    // Default radial weighting parameters - no smooth cut-off at the edges
+    else
     {
-        irmax = inputStack->getResolution().x / 2 + 1;
-        ifall = 0.0;
+        // Set up radial weighting
+        int irmax;
+        int ifall;
+
+        if(params.UseRadialFilter())
+        {
+            irmax=params.RadialCutOff();
+            ifall=params.RadialFallOff();
+            if(irmax==0)  //this is little bit weird - this can happen if cutoff is smaller than 0.5 due to int cast
+                irmax=projRes.x*params.RadialCutOff();
+
+            if(ifall==0)
+                ifall=projRes.x*params.RadialFallOff();
+        }
+        else    // Default radial weighting parameters - no smooth cut-off at the edges
+        {
+            irmax = projRes.x / 2 + 1;
+            ifall = 0.0;
+        }
+
+        radialWeighting(irmax, ifall);
     }
-
-    radialWeighting(irmax, ifall);
-
 }
 
-// Main loop over slices perpendicular to tilt axis
-void FilterProjections::filter()
+// Function to draw a line using DDA algorithm
+void FilterProjections::drawLineDDA(std::vector<std::vector<int>>& image, int x1, int y1, int x2, int y2)
 {
-    filteredProjections.resize(projRes.z*projRes.y*projRes.x);
-
-    inputStack->readAllProjections(&filteredProjections[0]);
-
-    for( int sliceNumber=0; sliceNumber<projRes.z; sliceNumber++)
+    int dx = x2 - x1;
+    int dy = y2 - y1;
+    int steps = std::max(abs(dx), abs(dy));
+    if (steps == 0)
     {
-        currentRows.clear();
-
-        for(int y=0; y< projRes.y; y++)
+        return; // No need to draw if the line has zero length
+    }
+    float incrX = dx / static_cast<float>(steps);
+    float incrY = dy / static_cast<float>(steps);
+    for (int i = 0; i < steps; ++i)
+    {
+        int x = (int)std::round(x1 + i*incrX);
+        int y = (int)std::round(y1 + i*incrY);
+        if (0 <= x && x < (int)image.size() && 0 <= y && y < (int)image[0].size())
         {
-            for(int x = 0; x < projRes.x; x++)
+            image[x][y] += 1;
+        }
+    }
+}
+
+/* Set filter for weighting out projections: the central lines of all views are drawn into a half plane of the
+ * frequency space and the filter of each view is the weighting divided by the number of lines that pass through each
+ * of its frequencies.
+ */
+void FilterProjections::overlapWeighting()
+{
+    int paddedResXHalf = paddedResX / 2; // should be safe since paddedResX is always even
+
+    std::vector<std::vector<int>> emptyImage(paddedResXHalf, std::vector<int>(paddedResX, 0));
+
+    // Iterate over angles
+    for(unsigned int i=0; i<numberOfAngles;i++)
+    {
+        int x1 = std::round(paddedResXHalf * std::cos(angles[i]));
+        int y1 = std::round(paddedResXHalf * std::sin(angles[i]));
+
+        // Plot the rotated line on the empty image using DDA algorithm
+        drawLineDDA(emptyImage, x1, y1 + paddedResXHalf, 0, 0);
+    }
+
+    // create line of x
+    std::vector<int> lineX(paddedResXHalf);
+    for (int i = 0; i < paddedResXHalf; i++)
+    {
+        lineX[i] = i;
+    }
+
+    // Variant of the weighting (OverlapWeightingType): 1 constant (numberOfAngles * factor), 2 ramp (i * factor), 3 both (numberOfAngles * i * factor)
+    int overlapWeightingType = params.OverlapWeightingType();
+
+    std::vector<float> weighting(paddedResXHalf);
+
+    float weightingFactor = params.OverlapWeightingFactor();
+
+    for (int i = 0; i < paddedResXHalf; i++)
+    {
+        if(overlapWeightingType == 1)
+        {
+            weighting[i] = numberOfAngles * weightingFactor;
+        }
+        else if(overlapWeightingType == 2)
+        {
+            weighting[i] = i * weightingFactor;
+        }
+        else if(overlapWeightingType == 3)
+        {
+            weighting[i] = numberOfAngles * i * weightingFactor;
+        }
+    }
+
+    if (overlapWeightingType == 2)
+    {
+        weighting[0] = 0.2f * weightingFactor;
+    }
+    else if(overlapWeightingType == 3)
+    {
+        weighting[0] = numberOfAngles * 0.2f * weightingFactor;
+    }
+
+    for(unsigned int i=0; i<numberOfAngles;i++)
+    {
+        float angle = angles[i];
+        for(int x = 0; x < paddedResXHalf; x++)
+        {
+            int rotX = std::round(lineX[x] * std::cos(angle));
+            int rotY = std::round(lineX[x] * std::sin(angle)) + paddedResXHalf;
+
+            float overlapValue = 1.0f;
+
+            if (0 <= rotX && rotX < (int)emptyImage.size() && 0 <= rotY && rotY < (int)emptyImage[0].size())
             {
-                currentRows.push_back(filteredProjections[x+y*projRes.x+sliceNumber*projRes.x*projRes.y]);
+                overlapValue = std::max(1,emptyImage[rotX][rotY]);
             }
-            taperEndToStart(y);
-        }
 
-        transform();
-
-        for(int y=0; y< projRes.y; y++)
-        {
-            for(int x = 0; x < projRes.x; x++)
-                filteredProjections[x+y*projRes.x+sliceNumber*projRes.x*projRes.y]=currentRows[x+y*paddedResX];
+            radialFilter.push_back(weighting[x]/overlapValue);
+            radialFilter.push_back(weighting[x]/overlapValue);
         }
     }
-}
-
-void FilterProjections::transform()
-{
-    // Apply forward Fourier transform
-    FFTRoutines::many1DTransform(&currentRows[0],(int)projRes.x+(int)npad,(int)numberOfAngles,0);
-
-    // Apply Radial weighting
-    int index = 0;
-    for(unsigned int nv=0;nv<numberOfAngles;nv++)
-    {
-        for(int i=0; i<paddedResX; i++)
-        {
-            currentRows[index]=currentRows[index]*radialFilter[index];
-            index++;
-        }
-    }
-
-    // Apply inverse transform
-    FFTRoutines::many1DTransform(&currentRows[0],projRes.x+npad,numberOfAngles,1);
-}
-
-void FilterProjections::taperEndToStart(unsigned int projNumber)
-{
-    int nsum=0;
-    float xsum=0.0f;
-    size_t projOffset = projNumber*paddedResX;
-
-    for(int ix=0; ix<=min(2,(int)projRes.x-1); ix++)
-    {
-        nsum++;
-        xsum+=currentRows[projOffset+ix];
-    }
-    float stmean=xsum/(float)nsum;
-
-    nsum=0;
-    xsum=0.0f;
-
-    for(int ix=max(0,(int)(projRes.x-3)); ix<=(int)(projRes.x-1);ix++)
-    {
-        nsum++;
-        xsum+=currentRows[projOffset+ix];
-    }
-
-    float endmean=xsum/(float)nsum;
-
-    for(int ipad=0; ipad<npad; ipad++)
-    {
-      float value=(ipad+1)/(npad+1.0f);
-      currentRows.push_back(value*stmean+(1.0f-value)*endmean);
-	}
-
-    currentRows.push_back(0.0f);
-    currentRows.push_back(0.0f);
 
 }
 

@@ -1,11 +1,9 @@
 #include "defocus.h"
 #include "mrcStack.h"
-#include "volumeIO.h"
 #include <vector>
 #include <algorithm>
 #include <sstream>
 #include <fstream>
-#include "fftRoutines.h"
 #include "exception.h"
 #include <iomanip>
 
@@ -13,49 +11,43 @@
 using namespace novaCTF;
 using namespace std;
 
-Defocus::Defocus(ParameterSetup& aParams)
+Defocus::Defocus(ParameterSetup& aParams, Geometry& aGeometry, TiltSeries& aTiltSeries)
+	: microscopeGeometry(aGeometry)
 {
 	params=aParams;
-	projSet = new ProjectionSetIdentity();
-	inputStack = new MRCStack(params.InputStackName(),false, false, false);
-	projSet->init(inputStack->getNumberOfProjections());
-	microscopeGeometry = new Geometry(*inputStack,params.VolumeDimensions(),params.TiltAnglesFilename(),params.XAxisTilt(),params.ZShift(),params.Offset().x);
-	defocusFileFormat = params.DefocusFileFormat();
+	numberOfProjections = aTiltSeries.getNumberOfProjections();
+	numberOfPlanes = 0;
+	completeDefocusZShift = 0.0f;
+	defocusFileValues = aTiltSeries.getDefocusValues();
 }
 
 Defocus::~Defocus()
 {
-	delete microscopeGeometry;
-	delete projSet;
-	delete inputStack;
 }
 
 void Defocus::run()
 {
-	readDefocusFile();
 	calculateDefocus();
-	writeDefocusFiles();
 
-	cout << "Number of generated files: " << numberOfInputStacks << endl;
+	cout << "Number of defocus planes: " << numberOfPlanes << endl;
 }
 
+// The defocus file contains all projections of the input stack, including the excluded ones
 void Defocus::readDefocusFile()
 {
-	defocusFileValues.resize(inputStack->getNumberOfProjections());
-	defFile=DefocusFileFormat::createFileFormat(defocusFileFormat);
-	defFile->read(params.DefocusFile(),*projSet);
-	defFile->getValues(defocusFileValues,*projSet,"nanometers");
+	defocusFileFormat = params.DefocusFileFormat();
 
+	ProjectionSetIdentity allProjections;
+	allProjections.init(numberOfProjections);
+
+	defocusFileValues.resize(numberOfProjections);
+	DefocusFileFormat* defFile=DefocusFileFormat::createFileFormat(defocusFileFormat);
+	defFile->read(params.DefocusFile(),allProjections);
+	defFile->getValues(defocusFileValues,allProjections,"angstroms");
+	delete defFile;
 }
 
-void Defocus::writeDefocusFiles()
-{
-	for(unsigned int i=0; i<numberOfInputStacks;i++)
-	{
-		defFile->writeWithShiftedDefocii(newDefocusValues[i],generateFilename(params.DefocusFile(),numberOfInputStacks-i-1),*projSet,"nanometers");
-	}
-}
-
+// The plane positions use DefocusShiftFile only; SHIFT is applied in the backprojection (see TiltSeries::readImod)
 void Defocus::computeCompleteAdditionalShift()
 {
 	if(params.UseAdditionalShift())
@@ -73,42 +65,75 @@ void Defocus::computeCompleteAdditionalShift()
 
 		additionalZShift = (float)params.VolumeDimensions().z*0.5f - additionalZShift;
 
-		completeDefocusZShift = params.ZShift().y + additionalZShift;
+		completeDefocusZShift = additionalZShift;
 		infile.close();
 	}
 	else
-		completeDefocusZShift = params.ZShift().y;
+		completeDefocusZShift = 0.0f;
 
-	cout << "Using following z-shift (in voxels): " << completeDefocusZShift << endl;
+	cout << "Defocus-plane shift (DefocusShiftFile, in voxels): " << completeDefocusZShift << endl;
+
+	novaCTF::Vec2f givenShift = params.ShiftAsGiven();
+	novaCTF::Vec2f shift = params.ZShift();
+	cout << "Reconstruction SHIFT (x and z): " << givenShift.x << " " << givenShift.y << " as given (unbinned pixels), "
+		 << shift.x << " " << shift.y << " in voxels of the output" << endl;
 }
 
+/* Without the 3D-CTF correction there is one plane with the measured defocus (2D CTF correction), without CTF
+ * correction one plane. Otherwise the number of planes follows from DefocusStep (nm), the reconstruction pixel size and the volume thickness.
+ */
 void Defocus::calculateDefocus()
 {
-	if(params.DefocusStep()!=0.0f)
-		numberOfInputStacks = microscopeGeometry->computeNumberOfParts(params.DefocusStep(),params.PixelSize(),params.VolumeThicknessType());
-	else if(params.NumberOfInputStacks()!=0)
-		numberOfInputStacks = params.NumberOfInputStacks();
-	else
+	if(!params.Use3DCTF() || params.CtfCorrectionType()=="none")
 	{
-		cout << "Either defocus step size (DefocusStep in nm) or number of input stacks (NumberOfInputStacks) has to be specified!" << endl;
+		numberOfPlanes = 1;
+		newDefocusValues.resize(1);
+		newDefocusValues[0] = defocusFileValues;
 		return;
 	}
 
-	newDefocusValues.resize(numberOfInputStacks);
-
-	for(unsigned int i=0; i<numberOfInputStacks;i++)
+	if(params.DefocusStep()==0.0f)
 	{
-		newDefocusValues[i].resize(inputStack->getNumberOfProjections());
+		cout << "The defocus step size (DefocusStep in nm) has to be specified!" << endl;
+		exit(EXIT_FAILURE);
+	}
+
+	numberOfPlanes = microscopeGeometry.computeNumberOfParts(params.DefocusStep(),params.ReconstructionPixelSize(),params.VolumeThicknessType());
+	cout << "Number of defocus planes based on DefocusStep, ReconstructionPixelSize and volume thickness (THICKNESS) is: " << numberOfPlanes << endl;
+
+	newDefocusValues.resize(numberOfPlanes);
+
+	for(unsigned int i=0; i<numberOfPlanes;i++)
+	{
+		newDefocusValues[i].resize(numberOfProjections);
 	}
 
 	computeCompleteAdditionalShift();
 
-	microscopeGeometry->calculateGridCenters(newDefocusValues,defocusFileValues,numberOfInputStacks,params.VolumeThicknessType(),params.PixelSize(),completeDefocusZShift);
+	// The defocus values are in Angstroms
+	microscopeGeometry.calculateGridCenters(newDefocusValues,defocusFileValues,numberOfPlanes,params.VolumeThicknessType(),params.ReconstructionPixelSize()*10.0f,completeDefocusZShift);
 }
 
-string Defocus::generateFilename(string originalFilename, unsigned int number)
+unsigned int Defocus::getNumberOfPlanes()
 {
-	stringstream newFilename;
-	newFilename << originalFilename << "_" << number;
-	return newFilename.str();
+	return numberOfPlanes;
+}
+
+// The planes from calculateGridCenters are ordered from the detector to the source
+novaCTF::PlaneDefocus Defocus::getPlaneDefocus(unsigned int aProjectionIndex, unsigned int aPlaneIndex)
+{
+	vector<float>& shiftedValues = newDefocusValues[numberOfPlanes-aPlaneIndex-1][aProjectionIndex];
+
+	novaCTF::PlaneDefocus planeDefocus;
+	planeDefocus.defocus1 = shiftedValues[0];
+	planeDefocus.defocus2 = shiftedValues[1];
+	planeDefocus.astigmatism = defocusFileValues[aProjectionIndex][2];
+	planeDefocus.phaseShift = defocusFileValues[aProjectionIndex][3];
+
+	return planeDefocus;
+}
+
+vector<vector<float>>& Defocus::getFileValues()
+{
+	return defocusFileValues;
 }

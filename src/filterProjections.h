@@ -1,30 +1,35 @@
 #pragma once
 #include "parameterSetup.h"
-#include "mrcStack.h"
-#include "projectionSet.h"
-#include "microscopeGeometry.h"
+#include "common.h"
 
 using namespace novaCTF;
 
+/* Radial (weighting) filter of the weighted backprojection, one per view. It is computed as before for the rows of
+ * the aligned images (padded line of referenceLength pixels) and applied in the Fourier step of the reconstruction,
+ * perpendicular to the tilt axis.
+ */
 class FilterProjections
 {
 public:
-	FilterProjections(ParameterSetup& aParams);
+	FilterProjections(ParameterSetup& aParams, std::vector<float>& aAnglesInDegrees, int aReferenceWidth);
 	~FilterProjections();
 
-	void run();
+	// For each view tableLength() complex values (real and imaginary weights) for the frequencies 0 ... referenceLength()/2
+	std::vector<float>& getRadialFilter();
+	int tableLength();
+	int referenceLength();
+
+	// Padding of a line of the given size used for the edge handling (as in IMOD tilt)
+	static int padding(int size);
 
 private:
 	void radialWeighting(float cutOff, float fallOff);
-	void transform();
-	void filter();
 	void initParameters();
-	void taperEndToStart(unsigned int projNumber);
-	void loadTiltAngles();
+	void drawLineDDA(std::vector<std::vector<int>>& image, int x1, int y1, int x2, int y2);
+	void overlapWeighting();
 
 	unsigned int computeSirtIterations();
 
-	MRCStack* inputStack;
 	ParameterSetup params;
 
 
@@ -34,10 +39,6 @@ private:
 	int npad;
 	vector<float> angles;				// B: tilt angles
 	int paddedResX;
-	float scale;
 
-	vector<float> filteredProjections;
-	vector<float> currentRows;				// for now stores one row from all views that correspond to the current slice
 	vector<float> radialFilter;				// for radial filter storage;
-	vector<int>	  listOfIndices;			// list of indices of projections after the exclusion have been processed
 };

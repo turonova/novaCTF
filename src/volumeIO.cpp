@@ -8,8 +8,159 @@
 #include <stdio.h>
 #include <cstring>
 #include <cstdio>
+#include <stdint.h>
+#include <math.h>
+#include <float.h>
+#include <ctime>
 
 using namespace std;
+
+static const float largestHalf = 65504.0f;
+
+/* IEEE 754 half precision of a float in the half range, rounded to the nearest value (ties to even); subnormal half
+ * values are kept
+ */
+static uint16_t floatToHalf(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+
+    uint32_t sign = (bits >> 16) & 0x8000u;
+    uint32_t absBits = bits & 0x7fffffffu;
+
+    // Normal half values (from 2^-14)
+    if(absBits >= 0x38800000u)
+    {
+        uint32_t mantissa = absBits & 0x7fffffu;
+        uint32_t exponent = (absBits >> 23) - 127 + 15;
+        uint32_t half = (exponent << 10) | (mantissa >> 13);
+        uint32_t rest = mantissa & 0x1fffu;
+
+        if(rest > 0x1000u || (rest==0x1000u && (half & 1u)))
+            half++;
+
+        return (uint16_t)(sign | half);
+    }
+
+    // Below half of the smallest subnormal half value
+    if(absBits < 0x33000000u)
+        return (uint16_t)sign;
+
+    // Subnormal half values
+    uint32_t mantissa = (absBits & 0x7fffffu) | 0x800000u;
+    int shift = 126 - (int)(absBits >> 23);
+    uint32_t half = mantissa >> shift;
+    uint32_t rest = mantissa & ((1u << shift) - 1u);
+    uint32_t halfway = 1u << (shift - 1);
+
+    if(rest > halfway || (rest==halfway && (half & 1u)))
+        half++;
+
+    return (uint16_t)(sign | half);
+}
+
+void VolumeIO::checkHalfRange(float min, float max, std::string fileName)
+{
+    if(!(min >= -largestHalf && max <= largestHalf))
+    {
+        cout << "The values of " << fileName << " (" << min << " ... " << max << ") are outside of the range of MODE 12 (half precision, +-" << largestHalf << ")!" << endl;
+        exit(EXIT_FAILURE);
+    }
+}
+
+// MRC2014 version (NVERSION, bytes 109-112 of the header)
+static void setMRC2014Version(MRCHeader& header)
+{
+    int32_t version = 20141;
+    memcpy(header.extraData + 10, &version, sizeof(version));
+}
+
+/* Subtomogram: EM with float data and no pixel size (as novaSTA writes them) or MRC with mode 2 (float) or 12 (half
+ * precision) and the pixel size (nm)
+ */
+void VolumeIO::writeSubtomogram(std::string fileName, const std::vector<float>& data, int size, std::string format, int mode, float pixelSize)
+{
+    float min = FLT_MAX;
+    float max = -FLT_MAX;
+    double sum = 0.0;
+    for(size_t i=0; i<data.size(); i++)
+    {
+        min = std::min(min,data[i]);
+        max = std::max(max,data[i]);
+        sum += data[i];
+    }
+
+    std::ofstream outfile(fileName.c_str(), std::ios_base::out | std::ios_base::binary | std::ios_base::trunc);
+    if(!outfile.good())
+    {
+        throw ExceptionFileOpen(fileName);
+    }
+
+    if(format=="em")
+    {
+        char header[512];
+        memset(header, 0, sizeof(header));
+        header[0] = 6;      // PC (little endian)
+        header[3] = 5;      // float
+        int32_t dimensions[3] = {size, size, size};
+        memcpy(header + 4, dimensions, sizeof(dimensions));
+
+        outfile.write(header, sizeof(header));
+        outfile.write((const char*)data.data(), data.size()*sizeof(float));
+    }
+    else
+    {
+        if(mode==12)
+            checkHalfRange(min,max,fileName);
+
+        MRCHeader header;
+        memset(&header, 0, sizeof(MRCHeader));
+
+        header.nx = size;
+        header.ny = size;
+        header.nz = size;
+        header.mode = mode;
+        header.mx = size;
+        header.my = size;
+        header.mz = size;
+        header.cellDimX = (float)size*pixelSize*10.0f;
+        header.cellDimY = (float)size*pixelSize*10.0f;
+        header.cellDimZ = (float)size*pixelSize*10.0f;
+        header.cellAngleX = 90.0f;
+        header.cellAngleY = 90.0f;
+        header.cellAngleZ = 90.0f;
+        header.mapC = 1;
+        header.mapR = 2;
+        header.mapS = 3;
+        header.dMin = min;
+        header.dMax = max;
+        header.dMean = (float)(sum/(double)data.size());
+        header.map[0] = 'M';
+        header.map[1] = 'A';
+        header.map[2] = 'P';
+        header.map[3] = ' ';
+        header.machST[0] = 0x44;
+        header.machST[1] = 0x44;
+        setMRC2014Version(header);
+
+        outfile.write(reinterpret_cast<char*>(&header), sizeof(MRCHeader));
+
+        if(mode==12)
+        {
+            std::vector<uint16_t> halfData(data.size());
+            for(size_t i=0; i<data.size(); i++)
+                halfData[i] = floatToHalf(data[i]);
+            outfile.write((const char*)halfData.data(), halfData.size()*sizeof(uint16_t));
+        }
+        else
+            outfile.write((const char*)data.data(), data.size()*sizeof(float));
+    }
+
+    if(!outfile.good())
+    {
+        throw ExceptionFileOpen(fileName);
+    }
+}
 
 
     void VolumeIO::writeMRCStack(MRCHeader header, std::vector<std::vector<float>>& data, string outputName, char* extraData)
@@ -98,7 +249,34 @@ void VolumeIO::write(std::vector<float>& data, novaCTF::Vec3ui resolution, std::
 }
 
 
-void VolumeIO::writeHeader(std::string inputStackFileName, std::string outputVolumeFileName, novaCTF::Vec3ui volumeDimensions, int mode, novaCTF::VolumeRotation rotation)
+// Adds a label as IMOD's mrc_head_label does: the last label is replaced if all are used, the date and time are appended
+static void addLabel(MRCHeader& header, std::string label)
+{
+    if(header.nLabel < 0)
+        header.nLabel = 0;
+    if(header.nLabel >= 10)
+        header.nLabel = 9;
+
+    char* outLabel = header.labels[header.nLabel];
+    int dateLength = 25;
+    int i;
+    for(i = 0; i < 80 - dateLength; i++)
+        outLabel[i] = (i < (int)label.size()) ? label[i] : ' ';
+
+    time_t now = time(NULL);
+    strftime(&outLabel[i], dateLength, " %d-%b-%y  %H:%M:%S    ", localtime(&now));
+
+    header.nLabel++;
+}
+
+/* Writes the header of the output volume (x, y and z as columns, rows and sections) based on the header of the input
+ * stack; the cell dimensions follow from the pixel size (Angstroms). With imodRotation it is the header of the tilt
+ * layout (sections along y, as tilt writes it) converted as IMOD's clip rotx (trimvol -rx) does, which also moves the
+ * origin and the tilt angles; otherwise (Warp) the origin is 0 as in the tomograms WarpTools writes. The label marks
+ * the file as already rotated. The data follow directly after the header (as before, correctHeader sets the size of
+ * the extended header to zero at the end).
+ */
+void VolumeIO::writeHeader(std::string inputStackFileName, std::string outputVolumeFileName, novaCTF::Vec3ui volumeDimensions, int mode, bool imodRotation, std::string label, float pixelSize)
 {
     ifstream infile;
     infile.open(inputStackFileName.c_str(), std::ios::binary);
@@ -112,36 +290,46 @@ void VolumeIO::writeHeader(std::string inputStackFileName, std::string outputVol
 
     infile.read((char*)&header, sizeof(MRCHeader));
 
-    if(rotation==novaCTF::VolumeRotation::ALONG_XZ)
+    // Tilt layout: rows along z, sections along y
+    int tiltNy = volumeDimensions.z;
+    int tiltNz = volumeDimensions.y;
+    float tiltYlen = (float)tiltNy*pixelSize;
+    float tiltZlen = (float)tiltNz*pixelSize;
+
+    header.nx = volumeDimensions.x;
+    header.ny = volumeDimensions.y;
+    header.nz = volumeDimensions.z;
+
+    header.mx = volumeDimensions.x;
+    header.my = volumeDimensions.y;
+    header.mz = volumeDimensions.z;
+
+    header.cellDimX = (float)header.mx*pixelSize;
+    header.cellDimY = tiltZlen;
+    header.cellDimZ = tiltYlen;
+
+    // clip_flip (clip/processing.cpp) for rotx, "try to adjust the header as in rotatevol"
+    if(imodRotation)
     {
-        float scalingFactor = header.cellDimX / (float)header.mx;
-
-        header.nx = volumeDimensions.x;
-        header.ny = volumeDimensions.z;
-        header.nz = volumeDimensions.y;
-
-        header.mx = volumeDimensions.x;
-        header.my = volumeDimensions.z;
-        header.mz = volumeDimensions.y;
-
-        //we go from stack to volume here - if the stack was binned we assume the same bin factor for z-dimension as well
-        header.cellDimY = (float)volumeDimensions.z*scalingFactor;
+        if(tiltNy && tiltYlen && tiltNz && tiltZlen)
+        {
+            for(int i = 0; i < 3; i++)
+                header.tiltangles[i] = header.tiltangles[i + 3];
+            header.tiltangles[3] -= 90.;
+            float ycen = tiltNy / 2. - header.originY * tiltNy / tiltYlen;
+            float zcen = tiltNz / 2. - header.originZ * tiltNz / tiltZlen;
+            header.originY = (header.ny / 2. - zcen) * header.cellDimY / header.my;
+            header.originZ = (header.nz / 2. + ycen) * header.cellDimZ / header.mz;
+        }
     }
-    else //if (rotation==ALONG_XY)
+    else
     {
-        float scalingFactor = header.cellDimX / (float)header.mx;
-
-        header.nx = volumeDimensions.x;
-        header.ny = volumeDimensions.y;
-        header.nz = volumeDimensions.z;
-
-        header.mx = volumeDimensions.x;
-        header.my = volumeDimensions.y;
-        header.mz = volumeDimensions.z;
-
-        //we go from stack to volume here - if the stack was binned we assume the same bin factor for z-dimension as well
-        header.cellDimZ = (float)volumeDimensions.z*scalingFactor;
+        header.originX = 0.0f;
+        header.originY = 0.0f;
+        header.originZ = 0.0f;
     }
+
+    addLabel(header,label);
 
     std::ofstream outfile;
     outfile.open(generateTempName(outputVolumeFileName, mode).c_str(), std::ios_base::out | std::ios_base::binary | std::ios_base::trunc);
@@ -188,11 +376,16 @@ void VolumeIO::convertVolumeValues(std::string outputVolumeFileName, float min, 
         case 6: newMin = 0.f;
                 newMax = 65535.f;
                 break;
+        case 12: checkHalfRange(min,max,outputVolumeFileName);
+                newMin = min;
+                newMax = max;
+                break;
         default:	throw new ExceptionFileFormat();
                 break;
     }
 
-    float newMean = novaCTF::convertRange(mean,min, max,newMin, newMax);
+    // Half precision keeps the values, only the representation changes
+    float newMean = (mode==12) ? mean : novaCTF::convertRange(mean,min, max,newMin, newMax);
 
     MRCHeader header;
     correctHeader(outputVolumeFileName,header,newMin,newMax,newMean,mode);
@@ -208,9 +401,52 @@ void VolumeIO::convertVolumeValues(std::string outputVolumeFileName, float min, 
         case 2: break;
         case 6: convertSliceData<unsigned short>(outputVolumeFileName, sliceSize, header.nz, min, max, newMin, newMax);
                 break;
+        case 12: convertSliceDataToHalf(outputVolumeFileName, sliceSize, header.nz);
+                break;
         default:	throw new ExceptionFileFormat();
                 break;
     }
+}
+
+// The float values of the temporary file are written as half precision values (range checked before)
+void VolumeIO::convertSliceDataToHalf(std::string outputVolumeFileName, size_t sliceSize, unsigned int sliceNumber)
+{
+    ifstream originalFile;
+    ofstream newFile;
+
+    originalFile.open(generateTempName(outputVolumeFileName, 12).c_str(), std::ios_base::in | std::ios_base::binary);
+    newFile.open(outputVolumeFileName.c_str(), std::ios_base::out | std::ios_base::binary | std::ios_base::app);
+
+    if (!newFile.good())
+    {
+        throw ExceptionFileOpen(outputVolumeFileName);
+    }
+
+    if (!originalFile.good())
+    {
+        throw ExceptionFileOpen(generateTempName(outputVolumeFileName, 12).c_str());
+    }
+
+    originalFile.seekg(sizeof(MRCHeader));
+    newFile.seekp(sizeof(MRCHeader));
+
+    std::vector<uint16_t> convertedData(sliceSize);
+    std::vector<float> floatData(sliceSize);
+
+    for(unsigned int slice = 0; slice < sliceNumber; slice++)
+    {
+        originalFile.read((char*)floatData.data(), sliceSize*sizeof(float));
+
+        for(size_t i = 0; i < sliceSize; i++)
+            convertedData[i] = floatToHalf(floatData[i]);
+
+        newFile.write((const char*)convertedData.data(), sliceSize*sizeof(uint16_t));
+    }
+
+    newFile.close();
+    originalFile.close();
+
+    std::remove(generateTempName(outputVolumeFileName, 12).c_str());
 }
 
 template <typename voxelType>
@@ -280,6 +516,9 @@ void VolumeIO::correctHeader(std::string outputVolumeFileName, MRCHeader& header
     header.mode = mode;
     header.extra = 0;
 
+    if(mode==12)
+        setMRC2014Version(header);
+
     if(mode==2)
     {
         file.seekp(0);
@@ -300,6 +539,31 @@ void VolumeIO::correctHeader(std::string outputVolumeFileName, MRCHeader& header
     }
 
     file.close();
+}
+
+// Writes float values in blocks at the given offsets (in values) after the header of the (temporary) output file
+void VolumeIO::writeVolumeChunk(std::string outputVolumeFileName, const float* data, size_t valuesPerBlock, size_t numberOfBlocks, size_t offset, size_t blockStride, int mode)
+{
+    std::fstream outfile;
+    outfile.open(generateTempName(outputVolumeFileName.c_str(),mode), fstream::in | fstream::out | fstream::binary);
+
+    if(!outfile.good())
+    {
+        throw ExceptionFileOpen(generateTempName(outputVolumeFileName, mode));
+    }
+
+    for(size_t b = 0; b < numberOfBlocks; b++)
+    {
+        outfile.seekp(sizeof(MRCHeader) + (offset + b*blockStride)*sizeof(float));
+        outfile.write((const char*)(data + b*valuesPerBlock), valuesPerBlock*sizeof(float));
+    }
+
+    if(!outfile.good())
+    {
+        throw ExceptionFileOpen(generateTempName(outputVolumeFileName, mode));
+    }
+
+    outfile.close();
 }
 
 void VolumeIO::writeVolumeSliceInFloat(std::string outputVolumeFileName, std::vector<float> data,  size_t sliceSize, int mode)
@@ -543,6 +807,9 @@ std::ostream& operator<<(std::ostream& oss, int mode)
         break;
     case 1:
         oss << "gray scale (16 bit signed)";
+        break;
+    case 12:
+        oss << "gray scale (16 bit float)";
         break;
     }
     return oss;

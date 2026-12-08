@@ -7,8 +7,13 @@
 #include <vector>
 #include "common.h"
 #include "mrcStack.h"
+#include "parameterSetup.h"
+#include "projectionModel.h"
+#include "pipelineKernels.h"
 //#include "volume.h"
 #include "geometrySetup.h"
+#include "tiltSeries.h"
+#include <set>
 
 
 /**	Class to store geometry of the stage
@@ -37,7 +42,7 @@ public:
 	GeometrySetup mSetup;		//geometry setup
 
 	//Geometry(MRCStack& aProjData,Volume& aVolume, string aTiltAnglesFileName, float aXAxisTiltAngle, Vec2f zShift);
-	Geometry(MRCStack& aProjData,novaCTF::Vec3ui volumeResolution, string aTiltAnglesFileName, float aXAxisTiltAngle, Vec2f zShift,float additionalTilt);
+	Geometry(MRCStack& aStack, ParameterSetup& aParams, TiltSeries& aTiltSeries);
 
 	~Geometry();
 
@@ -54,14 +59,33 @@ public:
 	novaCTF::Vec3f getVolumeBBoxMax();
 	unsigned int computeNumberOfParts(float stripeSize, float pixelSize, VolumeThickness volumeThickness);
 
+	novaCTF::TiltModel tiltModel(unsigned int aProjectionIndex);
+	novaCTF::PlaneGrid planeGrid(unsigned int numberOfParts, VolumeThickness volumeThickness);
+
 private:
 
 		void rotate(novaCTF::Vec3f &aCoord, float aTiltAngle);
 		void setVolumeGeometry(novaCTF::Vec3ui volumeResolution);
 		void loadTiltAngles(string aTiltAnglesFileName);
+		void loadAlignment(string aAlignmentFileName);
 		unsigned int getDefocusID(std::vector<novaCTF::Vec4f>& focusGrid, Vec2f point);
 		novaCTF::Vec2f projectPointOnDetector(Vec3f point);
 
 		float pretilt;
+
+		/* Projection model */
+		float mXAxisTiltInDegrees;
+		float mAxisOffset;					//offset of the tilt axis from the center of the aligned images
+		novaCTF::Vec2f mZShift;				//SHIFT in x and z
+		novaCTF::Vec3ui mVolumeResolution;
+		novaCTF::Vec2ui mAlignedImageResolution;
+		float mBinning;						//unbinned pixels per reconstruction pixel
+		float mRawScale;					//raw image pixels per unbinned pixel
+		novaCTF::Vec2f mRawImageCenter;			//center of the raw images in raw pixels
+		novaCTF::Vec3f mVolumeCenter;			//voxel that projects to the center of the aligned image
+		float mBeamDirection;
+		std::set<unsigned int> mExcludedProjections;
+		std::vector<std::vector<float>> mAlignment;	//IMOD .xf transform for each projection: a11 a12 a21 a22 dx dy
+		std::vector<std::vector<float>> mZFactors;	//ZFACTORFILE factors for each projection (as in the file)
 
 };

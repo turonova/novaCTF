@@ -21,11 +21,13 @@ public:
 	void readProjections(float* aData, unsigned int numberOfProjections);
 	void readProjections(float* aData, unsigned int numberOfProjections, unsigned int aIndex);
 	void readAllProjections(float* aData);
+	void readRegion(float* aData, unsigned int aProjectionIndex, int aX, int aY, int aWidth, int aHeight);
 
 	void writeOutHeader();
 	float getStackMin();
 	float getStackMax();
 	float getStackMean();
+	float getProjectionMean(unsigned int aProjectionIndex);
 	float getInputMeanValue();
 	unsigned int getNumberOfProjections();
 	size_t getProjectionSize();
@@ -48,6 +50,9 @@ private:
 	template <typename voxelType>
 	void readSlices(float* aData, size_t elementsToRead);
 
+	template <typename voxelType>
+	void readRegionRows(float* aData, unsigned int aProjectionIndex, int aX, int aY, int aWidth, int aHeight);
+
 	void prepareFilePosition(size_t offset = 0);
 
 	template <typename voxelType>
@@ -58,6 +63,7 @@ private:
 	float mDataMin;				//min density value in the stack
 	float mDataMax;				//max denisty value in the stack
 	float mDataMean;
+	std::vector<float> mProjectionMeans;
 	float mInputMeanValue;
 	unsigned int mNumberOfProjections;
 	size_t mSizeOfVoxelType;

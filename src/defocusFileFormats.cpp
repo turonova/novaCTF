@@ -1,7 +1,6 @@
 #include "defocusFileFormats.h"
 #include "exception.h"
 #include <sstream>
-#include "fftRoutines.h"
 #include "volumeIO.h"
 #include <fstream>
 #include <iomanip>
@@ -9,12 +8,14 @@
 DefocusFileFormat* DefocusFileFormat::createFileFormat(string fileFormatName)
 {
 
-    if(fileFormatName=="imod")
-        return new ImodCTFPlotter;
-    else if(fileFormatName=="ctffind4")
-        return new CTFFind4;
+    if(fileFormatName=="ctffind4")
+        return new CTFFind(7);
+    else if(fileFormatName=="ctffind5")
+        return new CTFFind(10);
     else if (fileFormatName=="gctf")
         return new GCTF;
+    else if (fileFormatName=="text")
+        return new TextDefocus;
     else
     {
         cout << "The following defocus file format is unknown: " << fileFormatName << std::endl;
@@ -22,29 +23,55 @@ DefocusFileFormat* DefocusFileFormat::createFileFormat(string fileFormatName)
     }
 }
 
-void CTFFind4::skipComments(ifstream& infile)
+/* Reads the numbers of all lines that are neither empty nor comments (starting with #). Fails if the file has fewer
+ * such lines than the projection set.
+ */
+static std::vector<std::vector<float>> readValueLines(string fileName, ProjectionSet& projSet)
 {
+    ifstream infile;
+    infile.open(fileName.c_str());
+
+    if (!infile.good())
+    {
+        throw ExceptionFileOpen(fileName.c_str());
+    }
+
+    std::vector<std::vector<float>> values;
     std::string line;
-    unsigned int linesToSkip=0;
 
-    while(getline(infile,line))
+    while(values.size() < projSet.getSize() && getline(infile,line))
     {
-        if(line[0]=='#')
-            linesToSkip++;
-        else
-            break;
+        size_t firstCharacter = line.find_first_not_of(" \t\r");
+        if(firstCharacter==std::string::npos || line[firstCharacter]=='#')
+            continue;
+
+        std::vector<float> lineValues;
+        stringstream sline(line);
+        float value;
+
+        while(sline >> value)
+            lineValues.push_back(value);
+
+        values.push_back(lineValues);
     }
 
-    infile.seekg(0,infile.beg);
+    infile.close();
 
-    for(unsigned int i=0; i<linesToSkip;i++)
+    if(values.size() < projSet.getSize())
     {
-        string line;
-        getline(infile,line);
+        cout << "The defocus file " << fileName << " contains fewer lines than the number of projections (" << projSet.getSize() << ")!" << std::endl;
+        exit(EXIT_FAILURE);
     }
+
+    return values;
 }
 
-void CTFFind4::getValues(std::vector<std::vector<float>>& values, ProjectionSet& projSet, std::string units)
+CTFFind::CTFFind(unsigned int aMinimumNumberOfColumns)
+{
+    minimumNumberOfColumns = aMinimumNumberOfColumns;
+}
+
+void CTFFind::getValues(std::vector<std::vector<float>>& values, ProjectionSet& projSet, std::string units)
 {
     double conversionFactor=1.0f;
 
@@ -68,8 +95,8 @@ void CTFFind4::getValues(std::vector<std::vector<float>>& values, ProjectionSet&
     }
 }
 
-/* Assuming format from CTFFind4 (version 4.0.16):
- * First few lines are comments and are skipped
+/* Assuming format from CTFFind4 (version 4.0.16) or CTFFind5:
+ * Lines starting with # are comments and are skipped
  * 1 column: tilt number
  * 2 column: defocus #1 in Angstroms
  * 3 column: defocus #2 in Angstroms
@@ -77,37 +104,34 @@ void CTFFind4::getValues(std::vector<std::vector<float>>& values, ProjectionSet&
  * 5 column: phase shift in radians
  * 6 column: cross correlation
  * 7 column: spacing (in Angstroms) up to which CTF rings were fit successfully
+ * CTFFind5 only:
+ * 8 column: estimated tilt axis angle
+ * 9 column: estimated tilt angle
+ * 10 column: estimated sample thickness in Angstroms
  */
-void CTFFind4::read(string fileName, ProjectionSet& projSet)
+void CTFFind::read(string fileName, ProjectionSet& projSet)
 {
-    ifstream infile;
-    infile.open(fileName.c_str());
-
-    if (!infile.good())
-    {
-        throw ExceptionFileOpen(fileName.c_str());
-    }
-
-    skipComments(infile);
+    std::vector<std::vector<float>> lines = readValueLines(fileName, projSet);
 
     originalValues.resize(projSet.getSize());
 
+    unsigned int lineIndex = 0;
     for(ProjectionSet::iterator it=projSet.begin(); it!=projSet.end(); it++)
     {
         unsigned int projIndex = it.second();
 
-        for(unsigned int i=0; i<7; i++)
+        if(lines[lineIndex].size() < minimumNumberOfColumns)
         {
-            float value;
-            infile >> value;
-            originalValues[projIndex].push_back(value);
+            cout << "Line " << lineIndex+1 << " of the defocus file " << fileName << " has fewer than " << minimumNumberOfColumns << " columns!" << std::endl;
+            exit(EXIT_FAILURE);
         }
-    }
 
-    infile.close();
+        originalValues[projIndex] = lines[lineIndex];
+        lineIndex++;
+    }
 }
 
-void CTFFind4::writeWithShiftedDefocii(std::vector<std::vector<float>>& newValues, string fileName, ProjectionSet& projSet, std::string units)
+void CTFFind::writeWithShiftedDefocii(std::vector<std::vector<float>>& newValues, string fileName, ProjectionSet& projSet, std::string units)
 {
     ofstream file;
     file.open(fileName.c_str());
@@ -645,3 +669,63 @@ void GCTF::parseAndSaveHeader(ifstream& infile)
     infile.seekg(startingPositionForValues);
 }
 
+
+/* Assuming plain text format:
+ * one line per projection in stack order, empty lines and lines starting with # are skipped
+ * 1 column: defocus #1 in Angstroms
+ * 2 column: defocus #2 in Angstroms (optional)
+ * 3 column: azimuth of astigmatism in degrees (optional)
+ * A line with one value means no astigmatism.
+ */
+void TextDefocus::read(string fileName, ProjectionSet& projSet)
+{
+    std::vector<std::vector<float>> lines = readValueLines(fileName, projSet);
+
+    originalValues.resize(projSet.getSize());
+
+    unsigned int lineIndex = 0;
+    for(ProjectionSet::iterator it=projSet.begin(); it!=projSet.end(); it++)
+    {
+        unsigned int projIndex = it.second();
+
+        if(lines[lineIndex].size()==1)
+        {
+            originalValues[projIndex] = {lines[lineIndex][0], lines[lineIndex][0], 0.0f};
+        }
+        else if(lines[lineIndex].size()==3)
+        {
+            originalValues[projIndex] = lines[lineIndex];
+        }
+        else
+        {
+            cout << "Line " << lineIndex+1 << " of the defocus file " << fileName << " has to contain either one value (defocus) or three values (defocus #1, defocus #2, astigmatism angle)!" << std::endl;
+            exit(EXIT_FAILURE);
+        }
+
+        lineIndex++;
+    }
+}
+
+void TextDefocus::getValues(std::vector<std::vector<float>>& values, ProjectionSet& projSet, std::string units)
+{
+    double conversionFactor=1.0f;
+
+    if(units=="nanometers")
+    {
+        conversionFactor=10e-2;
+    }
+    else if(units=="microns")
+    {
+        conversionFactor=10e-5;
+    }
+
+    for(ProjectionSet::iterator it=projSet.begin(); it!=projSet.end(); it++)
+    {
+        unsigned int projIndex = it.second();
+
+        values[projIndex].push_back(originalValues[projIndex][0]*conversionFactor);     //defocus #1
+        values[projIndex].push_back(originalValues[projIndex][1]*conversionFactor);     //defocus #2
+        values[projIndex].push_back(originalValues[projIndex][2]);                      //azimuth of astigmatism in degrees
+        values[projIndex].push_back(0.0f);                                              //no phase shift
+    }
+}

@@ -1,10 +1,12 @@
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string>
 #include "parameterSetup.h"
 #include <algorithm>
+#include <cmath>
 
 ParameterSetup::ParameterSetup()
 {
@@ -130,11 +132,50 @@ void ParameterSetup::parseCommandLine(std::vector<string> argList)
     }
 }
 
+/* Parses the views to exclude (EXCLUDELIST, EXCLUDELIST2) given as in IMOD: numbered from 1, separated by commas,
+ * ranges allowed (e.g. 1-3,40). The stored indices start at 0.
+ */
+void ParameterSetup::parseExcludeList()
+{
+    string list = skipProjectionsList;
+    std::replace(list.begin(), list.end(), ',', ' ');
+
+    stringstream entries(list);
+    string entry;
+
+    while(entries >> entry)
+    {
+        int first = 0;
+        int last = 0;
+        size_t dash = entry.find('-',1);
+
+        if(dash==string::npos)
+        {
+            first = atoi(entry.c_str());
+            last = first;
+        }
+        else
+        {
+            first = atoi(entry.substr(0,dash).c_str());
+            last = atoi(entry.substr(dash+1).c_str());
+        }
+
+        if(first < 1 || last < first)
+        {
+            cout << "Invalid entry in EXCLUDELIST: " << entry << endl;
+            exit(EXIT_FAILURE);
+        }
+
+        for(int i = first; i <= last; i++)
+            excludedProjections.insert((unsigned int)(i-1));
+    }
+}
+
 void ParameterSetup::storeValues(string paramName, string paramValue, char separator)
 {
     if(paramName == "IMAGEBINNED")
     {
-        binning = atoi(paramValue.c_str());
+        cout << "WARNING: IMAGEBINNED is ignored, the binning of the input stack is derived from its size (FULLIMAGE or the Warp XML)!" << endl;
     }
     else if(paramName == "OutputFile")
     {
@@ -151,6 +192,7 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
     else if(paramName == "THICKNESS")
     {
         depth = atoi(paramValue.c_str());
+        setThickness = true;
     }
     else if(paramName == "XAXISTILT")
     {
@@ -168,8 +210,9 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
         int tempW;
         int tempH;
         parseDimensions2D(paramValue, tempW, tempH, separator);
-        width=(unsigned int) tempW;
-        height=(unsigned int) tempH;
+        fullImageWidth=(unsigned int) tempW;
+        fullImageHeight=(unsigned int) tempH;
+        setFullImage = true;
     }
     else if((paramName == "EXCLUDELIST") || (paramName == "EXCLUDELIST2"))
     {
@@ -179,13 +222,9 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
         }
         skipProjectionsList +=paramValue;
     }
-    else if(paramName == "SUBSETSTART")
-    {
-        parseDimensions2D(paramValue,subsetWidth, subsetHeight ,separator);
-    }
     else if (paramName == "SHIFT")
     {
-        parseDimensions2D(paramValue,zShiftX,zShiftY,separator);
+        parseFloats(paramValue,zShiftX,zShiftY,separator);
     }
     else if(paramName == "MODE")
     {
@@ -217,28 +256,11 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
     else if(paramName == "WIDTH")
     {
         width = atoi(paramValue.c_str());
-    }
-    else if(paramName == "LOG")
-    {
-        logarithmizeData = true;
-        cout << "WARNING: novaCTF currently does not support logarithmic scaling of densities!!!" << endl;
-        cout << "\t\t If you wish to apply this scaling prior the reconstruction use clip function from IMOD (should be applied before the filtering)!" << endl;
-    }
-    else if(paramName == "Algorithm")
-    {
-        algorithmType =  removeEmptySpacesFromString(paramValue.c_str());
-    }
-    else if(paramName == "NumberOfInputStacks")
-    {
-        numberOfInputStacks =  atoi(paramValue.c_str());
+        setWidth = true;
     }
     else if(paramName == "CorrectAstigmatism")
     {
         correctAstigmatism = atoi(paramValue.c_str());
-    }
-    else if(paramName == "WriteOutDefocusSlices")
-    {
-        writeOutDefocusSlices = atoi(paramValue.c_str());
     }
     else if(paramName == "DefocusFile")
     {
@@ -251,7 +273,7 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
     else if(paramName == "DefocusFileFormat")
     {
         defocusFileFormat =  removeEmptySpacesFromString(paramValue.c_str());
-        if(defocusFileFormat!="ctffind4" && defocusFileFormat!="imod"  && defocusFileFormat!="gctf")
+        if(defocusFileFormat!="ctffind4" && defocusFileFormat!="ctffind5" && defocusFileFormat!="gctf" && defocusFileFormat!="text")
             cout << "Unknown type of defocus file format: " << defocusFileFormat << endl;
     }
     else if(paramName == "PixelSize")
@@ -259,9 +281,38 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
         pixelSize = atof(paramValue.c_str());
         setPixelSize=true;
     }
+    else if(paramName == "ReconstructionPixelSize")
+    {
+        reconstructionPixelSize = atof(paramValue.c_str());
+        setReconstructionPixelSize=true;
+    }
+    else if(paramName == "AlignmentFile")
+    {
+        alignmentFile = removeEmptySpacesFromString(paramValue.c_str());
+    }
+    else if(paramName == "DoseFile")
+    {
+        doseFile = removeEmptySpacesFromString(paramValue.c_str());
+    }
+    else if(paramName == "InputMode")
+    {
+        inputMode = removeEmptySpacesFromString(paramValue.c_str());
+    }
+    else if(paramName == "WarpXml")
+    {
+        warpXml = removeEmptySpacesFromString(paramValue.c_str());
+    }
     else if(paramName=="Use3DCTF")
     {
         use3DCTF=atoi(paramValue.c_str());
+    }
+    else if(paramName=="UseGPU")
+    {
+        useGPU=atoi(paramValue.c_str());
+    }
+    else if(paramName=="GPUBlockSize")
+    {
+        gpuBlockSize=atoi(paramValue.c_str());
     }
     else if(paramName == "VolumeThicknessType")
     {
@@ -289,24 +340,23 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
     else if(paramName == "AmplitudeContrast")
     {
         amplitude=atof(paramValue.c_str());
+        setAmplitude = true;
     }
     else if(paramName == "Cs")
     {
         cs=atof(paramValue.c_str());
+        setCs = true;
     }
     else if(paramName == "Volt")
     {
         evk=atof(paramValue.c_str());
+        setVolt = true;
     }
     else if(paramName == "CorrectionType")
     {
         ctfCorrectionType=removeEmptySpacesFromString(paramValue.c_str());
-        if(ctfCorrectionType!="phaseflip" && ctfCorrectionType!="multiplication")
+        if(ctfCorrectionType!="phaseflip" && ctfCorrectionType!="multiplication" && ctfCorrectionType!="none")
             cout << "Unknown type of CTF correction: " << ctfCorrectionType << endl;
-    }
-    else if(paramName == "KeepFilesOpen")
-    {
-        keepFilesOpen =  atoi(paramValue.c_str());
     }
     else if(paramName == "StackOrientation")
     {
@@ -336,6 +386,95 @@ void ParameterSetup::storeValues(string paramName, string paramValue, char separ
     {
         useSteepRampFilter=atoi(paramValue.c_str());
     }
+    else if (paramName == "OverlapWeightingFactor")
+    {
+        overlapWeightingFactor = atof(paramValue.c_str());
+    }
+    else if(paramName == "UseOverlapWeighting")
+    {
+        useOverlapWeighting=atoi(paramValue.c_str());
+    }
+    else if(paramName == "OverlapWeightingType")
+    {
+        overlapWeightingType=atoi(paramValue.c_str());
+    }
+    else if(paramName == "DoseWeighting")
+    {
+        doseWeighting = removeEmptySpacesFromString(paramValue.c_str());
+        if(doseWeighting!="gg" && doseWeighting!="warp")
+            cout << "Unknown type of dose weighting: " << doseWeighting << endl;
+    }
+    else if(paramName == "DenoisingHalves")
+    {
+        denoisingHalves = removeEmptySpacesFromString(paramValue.c_str());
+        if(denoisingHalves!="none" && denoisingHalves!="tilts" && denoisingHalves!="frames")
+            cout << "Unknown type of denoising halves: " << denoisingHalves << endl;
+    }
+    else if(paramName == "InputProjectionsEven")
+    {
+        inputStackNameEven = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "InputProjectionsOdd")
+    {
+        inputStackNameOdd = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "LocalModelSpacing")
+    {
+        localModelSpacing = atoi(paramValue.c_str());
+    }
+    else if(paramName == "UsePixelSizeFromHeader")
+    {
+        usePixelSizeFromHeader = atoi(paramValue.c_str());
+    }
+    else if(paramName == "LOCALFILE")
+    {
+        localAlignmentFile = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "ZFACTORFILE")
+    {
+        zFactorFile = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "ParticleFile")
+    {
+        particleFile = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "ParticleFileFormat")
+    {
+        particleFileFormat = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "CoordinatePixelSize")
+    {
+        coordinatePixelSize = atof(paramValue.c_str());
+    }
+    else if(paramName == "Tomogram")
+    {
+        tomogram = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "SubtomoSize")
+    {
+        subtomoSize = atoi(paramValue.c_str());
+    }
+    else if(paramName == "SubtomoName")
+    {
+        subtomoName = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "SubtomoFormat")
+    {
+        subtomoFormat = removeEmptySpacesFromString(paramValue);
+    }
+    else if(paramName == "JobCount")
+    {
+        jobCount = atoi(paramValue.c_str());
+    }
+    else if(paramName == "JobIndex")
+    {
+        jobIndex = atoi(paramValue.c_str());
+    }
+    else if(paramName == "FlipHandedness")
+    {
+        flipHandedness = atoi(paramValue.c_str());
+        setFlipHandedness = true;
+    }
     else
     {
         if(paramName!="")
@@ -347,23 +486,25 @@ void ParameterSetup::initVariables()
 {
     width = 0;
     height = 0;
-    depth = 0;          //output volume dimensions AFTER binning
+    depth = 0;          //volume dimensions as given, unbinned pixels
+    fullImageWidth = 0;
+    fullImageHeight = 0;
     binning = 1;
 
-    subsetWidth = 0;    //can be also negative according to eTomo specification
-    subsetHeight = 0;   //can be also negative according to eTomo specification
-    zShiftX = 0;
-    zShiftY = 0;
+    pixelSize = 0.0f;
+    reconstructionPixelSize = 0.0f;
+    stackPixelSize = 0.0f;
+    stackScale = 1.0f;
+    unbinnedPixelsPerVoxel = 1.0f;
+
+    zShiftX = 0.0f;
+    zShiftY = 0.0f;
 
     offset.x = 0.0f;
     offset.y = 0.0f;
 
-    logarithmizeData = false;
-
-    algorithmType = "none";
-
-    defocusFileFormat = "imod";
-    writeOutDefocusSlices = 0;
+    inputMode = "";
+    defocusFileFormat = "";
     volumeThicknessType = novaCTF::VolumeThickness::MAXIMAL;
     correctAstigmatism = false;
 
@@ -372,26 +513,44 @@ void ParameterSetup::initVariables()
     radialFallOff = 0.0f;
 
     use3DCTF = true;
+    useGPU = false;
+    gpuBlockSize = 256;
+    localModelSpacing = 32;
+    usePixelSizeFromHeader = false;
+
+    coordinatePixelSize = 0.0f;
+    subtomoSize = 0;
+    subtomoFormat = "em";
+    jobCount = 1;
+    jobIndex = 0;
+
+    flipHandedness = 1;
+    doseWeighting = "gg";
+    denoisingHalves = "none";
 
     filterProjections = true;
     useAdditionalShift = false;
     defocusStep = 0.0f;
-    numberOfInputStacks = 0;
 
     scalingOffset = 0.0f;
     scaling = 1.0;
 
     stackOrientation = novaCTF::VolumeRotation::ALONG_XY;
 
-    keepFilesOpen = true;
-
     ctfCorrectionType = "phaseflip";
     memoryLimit=0;
+
+    amplitude = 0.07f;
+    cs = 2.7f;
+    evk = 300.0f;
 
     xAxisTilt = 0.0f;
     outputMode = 2;
 
     useFakeSirtIterations= false;
+    useOverlapWeighting = false;
+    overlapWeightingType = 1;
+    overlapWeightingFactor = 1.0f;
 
     useInputEdgeFill = false;
 
@@ -399,9 +558,430 @@ void ParameterSetup::initVariables()
 
 }
 
+/* InputMode decides which inputs are required: in the imod mode the tilt angles, alignment, defocus and dose come from
+ * their own files, in the warp mode all of them come from the Warp XML.
+ */
+void ParameterSetup::checkInputMode()
+{
+    // First, as it can switch off DenoisingHalves
+    checkSubtomogramMode();
+
+    if(flipHandedness!=0 && flipHandedness!=1)
+    {
+        cout << "FlipHandedness has to be 0 or 1!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    if(inputMode=="imod")
+    {
+        if(!warpXml.empty())
+        {
+            cout << "WarpXml cannot be used with InputMode imod!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+
+        // FlipHandedness 0 is allowed and has no effect
+        if(setFlipHandedness && flipHandedness==1)
+        {
+            cout << "FlipHandedness 1 can be used only with InputMode warp!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+    }
+    else if(inputMode=="warp")
+    {
+        if(inputStackName.empty() || warpXml.empty())
+        {
+            cout << "InputProjections and WarpXml have to be set for InputMode warp!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+
+        if(!tiltAnglesFilename.empty() || !alignmentFile.empty() || !defocusFile.empty() || !defocusFileFormat.empty() || !doseFile.empty())
+        {
+            cout << "TILTFILE, AlignmentFile, DefocusFile, DefocusFileFormat and DoseFile cannot be used with InputMode warp, these values come from WarpXml!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+
+        if(!localAlignmentFile.empty() || !zFactorFile.empty())
+        {
+            cout << "LOCALFILE and ZFACTORFILE cannot be used with InputMode warp!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+
+        if(zShiftX!=0.0f || zShiftY!=0.0f)
+        {
+            cout << "SHIFT cannot be used with InputMode warp!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+    }
+    else
+    {
+        cout << "InputMode has to be set to imod or warp!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    if(ctfCorrectionType=="none" && !defocusFile.empty())
+    {
+        cout << "DefocusFile cannot be used with CorrectionType none!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    if(doseWeighting=="warp" && inputMode!="warp")
+    {
+        cout << "DoseWeighting warp is available only with InputMode warp!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    if(denoisingHalves=="frames" && (inputStackNameEven.empty() || inputStackNameOdd.empty()))
+    {
+        cout << "InputProjectionsEven and InputProjectionsOdd have to be set for DenoisingHalves frames!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    if(localModelSpacing < 1)
+    {
+        cout << "LocalModelSpacing has to be at least 1!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    if(overlapWeightingType < 1 || overlapWeightingType > 3)
+    {
+        cout << "OverlapWeightingType has to be 1, 2 or 3!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+}
+
+/* With ParticleFile novaCTF writes subtomograms instead of the tomogram: the particle file format, the subtomogram size
+ * and name are required, CoordinatePixelSize for EM and STOPGAP files; MODE is 2 or 12 (12 only for MRC output).
+ */
+static void parameterError(const string& message)
+{
+    cout << message << endl << endl;
+    exit(EXIT_FAILURE);
+}
+
+void ParameterSetup::checkSubtomogramMode()
+{
+    if(jobCount < 1 || jobIndex < 0 || jobIndex >= jobCount)
+        parameterError("JobCount has to be at least 1 and JobIndex between 0 and JobCount - 1!");
+
+    if(particleFile.empty())
+    {
+        if(jobCount > 1)
+            parameterError("JobCount and JobIndex can be used only with ParticleFile!");
+        return;
+    }
+
+    if(particleFileFormat!="em" && particleFileFormat!="stopgap" && particleFileFormat!="relion")
+        parameterError("ParticleFileFormat (em, stopgap or relion) has to be set for ParticleFile!");
+
+    if(particleFileFormat=="relion" && coordinatePixelSize > 0.0f)
+        parameterError("CoordinatePixelSize is used only for EM and STOPGAP particle files, STAR files contain the pixel size!");
+
+    if(particleFileFormat!="relion" && coordinatePixelSize <= 0.0f)
+        parameterError("CoordinatePixelSize (in nm) has to be set for EM and STOPGAP particle files!");
+
+    if(subtomoSize < 1)
+        parameterError("SubtomoSize has to be set for ParticleFile!");
+
+    if(subtomoName.empty())
+        parameterError("SubtomoName has to be set for ParticleFile!");
+
+    if(subtomoFormat!="em" && subtomoFormat!="mrc")
+        parameterError("SubtomoFormat has to be em or mrc!");
+
+    if(outputMode!=2 && outputMode!=12)
+        parameterError("MODE has to be 2 or 12 for subtomograms!");
+
+    if(outputMode==12 && subtomoFormat=="em")
+        parameterError("MODE 12 (half precision) cannot be written in the EM format, use SubtomoFormat mrc!");
+
+    // Not supported for subtomograms: ignored
+    if(denoisingHalves!="none")
+    {
+        cout << "WARNING: DenoisingHalves is not supported with ParticleFile and is ignored!" << endl;
+        denoisingHalves = "none";
+    }
+}
+
+/* Values from the input (Warp XML) for the scalar parameters that were not given explicitly. Explicit parameters
+ * override them and each override is printed. The pixel size and the sizes are set by setupSampling.
+ */
+void ParameterSetup::setInputDefaults(InputDefaults defaults)
+{
+    if(defaults.hasVolt)
+    {
+        if(setVolt)
+            cout << "Volt " << evk << " overrides the value from the input (" << defaults.volt << ")" << endl;
+        else
+            evk = defaults.volt;
+    }
+
+    if(defaults.hasCs)
+    {
+        if(setCs)
+            cout << "Cs " << cs << " overrides the value from the input (" << defaults.cs << ")" << endl;
+        else
+            cs = defaults.cs;
+    }
+
+    if(defaults.hasAmplitude)
+    {
+        if(setAmplitude)
+            cout << "AmplitudeContrast " << amplitude << " overrides the value from the input (" << defaults.amplitude << ")" << endl;
+        else
+            amplitude = defaults.amplitude;
+    }
+
+}
+
+// Unbinned pixels of an extent of the input (Angstroms) with the pixel size of the input itself, 0 if unknown
+static double inputPixels(float angstroms, const InputDefaults& input)
+{
+    if(angstroms <= 0.0f || !input.hasPixelSize || input.pixelSize <= 0.0f)
+        return 0.0;
+
+    return (double)angstroms/((double)input.pixelSize*10.0);
+}
+
+/* Unbinned pixels per pixel of the input stack: an integer k if the stack has the size that IMOD's binning by k gives
+ * (integer division, as newstack -bin), otherwise the ratio of the widths (a stack rescaled to another pixel size, as
+ * ts_stack --angpix writes it). The height has to give the same scale up to the rounding of the stack size.
+ */
+static float computeStackScale(unsigned int imageWidth, unsigned int imageHeight, unsigned int stackWidth, unsigned int stackHeight, bool& isInteger)
+{
+    // No upsampled stacks: a scale below 1
+    if(stackWidth > imageWidth || stackHeight > imageHeight)
+    {
+        cout << "The input stack (" << stackWidth << " x " << stackHeight << ") is larger than the unbinned image ("
+             << imageWidth << " x " << imageHeight << "): the stack scale would be below 1!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    double ratio = (double)imageWidth/(double)stackWidth;
+
+    for(double candidate : {std::floor(ratio), std::nearbyint(ratio)})
+    {
+        unsigned int k = (unsigned int)candidate;
+        if(k >= 1 && imageWidth/k==stackWidth && imageHeight/k==stackHeight)
+        {
+            isInteger = true;
+            return (float)k;
+        }
+    }
+
+    isInteger = false;
+
+    if(std::fabs((double)imageHeight/ratio - (double)stackHeight) > 1.0)
+    {
+        cout << "The input stack (" << stackWidth << " x " << stackHeight << ") does not have the proportions of the unbinned image ("
+             << imageWidth << " x " << imageHeight << "): the scales " << ratio << " (x) and " << (double)imageHeight/(double)stackHeight << " (y) differ!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    return (float)ratio;
+}
+
+/* One scheme for both modes, as Warp does it: PixelSize is the unbinned pixel size and all sizes and positions (FULLIMAGE,
+ * WIDTH, THICKNESS, SHIFT, the axis offset of OFFSET) are in unbinned pixels; in Warp mode the image and volume sizes
+ * and the pixel size default to the XML. The scale of the input stack follows from its size, the stack pixel size is
+ * PixelSize times the scale (or, with UsePixelSizeFromHeader, the header pixel size, PixelSize then being the header
+ * pixel size divided by the scale). The output has ReconstructionPixelSize (default: the stack pixel size), its sizes
+ * are the unbinned sizes divided by f = ReconstructionPixelSize / PixelSize: in IMOD mode as tilt scales them, by
+ * IMAGEBINNED b for an integer factor (FULLIMAGE rounded up, (n + b - 1) / b; WIDTH and THICKNESS rounded down, n / b)
+ * and by ExpandedByFactor otherwise (FULLIMAGE and WIDTH to the nearest integer, THICKNESS truncated); in Warp mode
+ * rounded to even numbers as Warp's BinnedVolumeDimensions. In IMOD mode the volume height is the height of the input
+ * stack (tilt's default slice range) and, without WIDTH, the volume width is the width of the input stack, both scaled to
+ * the output pixel size; FULLIMAGE then sets only the aligned image. SHIFT and the axis offset are divided by f and
+ * stay fractional, as in tilt.
+ */
+void ParameterSetup::setupSampling(const InputDefaults& input, novaCTF::Vec2ui stackSize, float headerPixelSize, bool volumeFromInput[3])
+{
+    bool warp = (inputMode=="warp");
+
+    // Unbinned image: FULLIMAGE, or the image size of the Warp XML
+    unsigned int imageWidth = fullImageWidth;
+    unsigned int imageHeight = fullImageHeight;
+    if(!setFullImage)
+    {
+        imageWidth = (unsigned int)std::nearbyint(inputPixels(input.imageDimensions[0],input));
+        imageHeight = (unsigned int)std::nearbyint(inputPixels(input.imageDimensions[1],input));
+    }
+
+    if(imageWidth==0 || imageHeight==0)
+    {
+        cout << "The size of the unbinned images is not known, FULLIMAGE (unbinned pixels) has to be set!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    bool integerScale;
+    stackScale = computeStackScale(imageWidth,imageHeight,stackSize.x,stackSize.y,integerScale);
+
+    // Unbinned pixel size: PixelSize, the stack header, the Warp XML
+    string pixelSizeSource;
+    if(setPixelSize)
+    {
+        pixelSizeSource = "PixelSize";
+        if(usePixelSizeFromHeader)
+            cout << "PixelSize " << pixelSize << " overrides the value from the stack header (" << headerPixelSize << " / " << stackScale << ")" << endl;
+        else if(input.hasPixelSize)
+            cout << "PixelSize " << pixelSize << " overrides the value from the input (" << input.pixelSize << ")" << endl;
+    }
+    else if(usePixelSizeFromHeader)
+    {
+        if(headerPixelSize <= 0.0f)
+        {
+            cout << "The header of the input stack does not contain a pixel size (UsePixelSizeFromHeader)!" << endl << endl;
+            exit(EXIT_FAILURE);
+        }
+
+        pixelSize = headerPixelSize/stackScale;
+        pixelSizeSource = "stack header";
+    }
+    else if(input.hasPixelSize)
+    {
+        pixelSize = input.pixelSize;
+        pixelSizeSource = "Warp XML";
+    }
+    else
+    {
+        cout << "PixelSize (unbinned, in nm) has to be set!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+    setPixelSize = true;
+
+    stackPixelSize = (pixelSizeSource=="stack header") ? headerPixelSize : pixelSize*stackScale;
+
+    // Output pixel size: ReconstructionPixelSize, at least the stack pixel size
+    if(!setReconstructionPixelSize)
+        reconstructionPixelSize = stackPixelSize;
+    else if(reconstructionPixelSize < stackPixelSize*(1.0f - 1.0e-5f))
+    {
+        cout << "ReconstructionPixelSize (" << reconstructionPixelSize << ") has to be larger than or equal to the pixel size of the input stack (" << stackPixelSize << ")!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    unbinnedPixelsPerVoxel = reconstructionPixelSize/pixelSize;
+    double factor = (double)unbinnedPixelsPerVoxel;
+    unsigned int integerFactor = (unsigned int)std::nearbyint(factor);
+    bool isIntegerFactor = integerFactor >= 1 && std::fabs(factor - (double)integerFactor) <= 1.0e-4*factor;
+
+    /* Size in voxels. IMOD mode as tilt.cpp: with an integer factor b (IMAGEBINNED) FULLIMAGE is rounded up (nxFull,
+     * nyFull), WIDTH and THICKNESS down (mIwidth, mIthickBP); with a non-integer factor (ExpandedByFactor) FULLIMAGE
+     * and WIDTH go to the nearest integer (B3DNINT, floor(n / f + 0.5)) and THICKNESS is truncated (int = int / float).
+     * Warp mode rounds to even numbers.
+     */
+    enum SizeKind { FULL_IMAGE, WIDTH, THICKNESS };
+    auto outputSize = [&](double unbinned, SizeKind kind) -> unsigned int
+    {
+        if(warp)
+            return (unsigned int)(std::nearbyint(unbinned/factor/2.0)*2.0);
+        if(isIntegerFactor)
+            return (kind==FULL_IMAGE) ? ((unsigned int)unbinned + integerFactor - 1)/integerFactor : (unsigned int)unbinned/integerFactor;
+        if(kind==THICKNESS)
+            return (unsigned int)(unbinned/factor);
+        return (unsigned int)std::floor(unbinned/factor + 0.5);
+    };
+
+    // Unbinned volume: WIDTH, FULLIMAGE and THICKNESS, or the volume size of the Warp XML
+    double inputVolume[3];
+    for(int i=0; i<3; i++)
+    {
+        inputVolume[i] = inputPixels(input.volumeDimensions[i],input);
+        volumeFromInput[i] = false;
+    }
+
+    /* Width without WIDTH and height: in IMOD mode the input stack width (tilt's mNxProj) and height (tilt's default
+     * slice range, mNyProj) scaled to the output pixel size, exactly the stack size if the output has the stack pixel
+     * size; in Warp mode FULLIMAGE
+     */
+    bool stackWidthDefault = !warp && !setWidth;
+    bool stackHeightDefault = !warp;
+    bool outputHasStackPixelSize = std::fabs(reconstructionPixelSize - stackPixelSize) <= 1.0e-5f*reconstructionPixelSize;
+    double defaultWidth = stackWidthDefault ? (double)stackSize.x*stackScale : (double)fullImageWidth;
+    double defaultHeight = stackHeightDefault ? (double)stackSize.y*stackScale : (double)fullImageHeight;
+
+    double unbinnedVolume[3] = {(double)(setWidth ? width : defaultWidth), defaultHeight, (double)depth};
+    bool explicitSize[3] = {setWidth || setFullImage, setFullImage, setThickness};
+    const char* names[3] = {"width (WIDTH, FULLIMAGE)", "height (FULLIMAGE)", "thickness (THICKNESS)"};
+    for(int i=0; i<3; i++)
+    {
+        if(inputVolume[i] <= 0.0)
+            continue;
+
+        if(explicitSize[i])
+            cout << "The volume " << names[i] << " " << unbinnedVolume[i] << " overrides the value from the input (" << inputVolume[i] << ")" << endl;
+        else
+        {
+            unbinnedVolume[i] = inputVolume[i];
+            volumeFromInput[i] = true;
+        }
+    }
+
+    // The width and height round as WIDTH if given or taken from the stack, as FULLIMAGE otherwise
+    unsigned int volumeWidth = outputSize(unbinnedVolume[0],(setWidth || stackWidthDefault) ? WIDTH : FULL_IMAGE);
+    if(stackWidthDefault && outputHasStackPixelSize)
+        volumeWidth = stackSize.x;
+
+    unsigned int volumeHeight = outputSize(unbinnedVolume[1],stackHeightDefault ? WIDTH : FULL_IMAGE);
+    if(stackHeightDefault && outputHasStackPixelSize)
+        volumeHeight = stackSize.y;
+
+    volumeDimensions = novaCTF::Vec3ui(volumeWidth,volumeHeight,outputSize(unbinnedVolume[2],THICKNESS));
+
+    // Aligned image: the unbinned image (FULLIMAGE, or the image size of the Warp XML)
+    alignedImageDimensions.x = outputSize(imageWidth,FULL_IMAGE);
+    alignedImageDimensions.y = outputSize(imageHeight,FULL_IMAGE);
+
+    zShift.x = (float)(zShiftX/factor);
+    zShift.y = (float)(zShiftY/factor);		//actually shift in Z direction
+
+    cout << "Unbinned pixel size: " << pixelSize << " nm (" << pixelSizeSource << ")" << endl;
+    cout << "Unbinned image: " << imageWidth << " x " << imageHeight << " pixels" << (setFullImage ? " (FULLIMAGE)" : " (Warp XML)")
+         << ", unbinned volume: " << unbinnedVolume[0] << " x " << unbinnedVolume[1] << " x " << unbinnedVolume[2] << " pixels" << endl;
+    cout << "Input stack: " << stackSize.x << " x " << stackSize.y << " pixels, scale " << stackScale << (integerScale ? " (binned)" : " (ratio of the sizes)")
+         << ", stack pixel size " << stackPixelSize << " nm" << endl;
+    cout << "Output: pixel size " << reconstructionPixelSize << " nm (" << unbinnedPixelsPerVoxel << " unbinned pixels per voxel), volume "
+         << volumeDimensions.x << " x " << volumeDimensions.y << " x " << volumeDimensions.z << " voxels, aligned image "
+         << alignedImageDimensions.x << " x " << alignedImageDimensions.y << " ("
+         << (warp ? "Warp rounding: nearest even number"
+                  : (isIntegerFactor ? "IMOD tilt rounding (IMAGEBINNED): FULLIMAGE up, WIDTH and THICKNESS down"
+                                     : "IMOD tilt rounding (ExpandedByFactor): FULLIMAGE and WIDTH nearest, THICKNESS truncated"))
+         << (stackWidthDefault ? ", width and height from the input stack" : (stackHeightDefault ? ", height from the input stack" : "")) << ")" << endl;
+}
+
+/* Pixel size of the input stack from its MRC header (UsePixelSizeFromHeader), converted to nm by the caller. An
+ * explicit PixelSize overrides it and the override is printed.
+ */
+void ParameterSetup::setHeaderPixelSize(float headerPixelSize)
+{
+    if(setPixelSize)
+    {
+        cout << "PixelSize " << pixelSize << " overrides the value from the stack header (" << headerPixelSize << ")" << endl;
+        return;
+    }
+
+    if(headerPixelSize <= 0.0f)
+    {
+        cout << "The header of the input stack does not contain a pixel size (UsePixelSizeFromHeader)!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
+    pixelSize = headerPixelSize;
+    setPixelSize = true;
+    cout << "PixelSize from the stack header: " << pixelSize << " nm" << endl;
+}
+
 void ParameterSetup::initSetFlags()
 {
     setPixelSize = false;
+    setReconstructionPixelSize = false;
+    setWidth = false;
+    setFullImage = false;
+    setThickness = false;
+    setVolt = false;
+    setCs = false;
+    setAmplitude = false;
+    setFlipHandedness = false;
 }
 
 ParameterSetup::ParameterSetup(std::vector<string> argList)
@@ -423,6 +1003,8 @@ ParameterSetup::ParameterSetup(std::vector<string> argList)
 
     parseCommandLine(argList);
 
+    checkInputMode();
+
     if(!skipProjectionsList.empty())
     {
         //skipProjections = skipProjectionsList;
@@ -430,21 +1012,7 @@ ParameterSetup::ParameterSetup(std::vector<string> argList)
         cout << "Make sure that your input stack contains only the projections you want to use and that the tilt angle file and the defocus file have corresponding number and order of lines!" << endl;
     }
 
-    if(binning!=0)
-    {
-        width = width / binning;
-        height = height / binning;
-        depth = depth / binning;
-
-        subsetWidth = subsetWidth / binning;		// usually zero and not cleared at all how it is computed within imod (not really set via etomo)
-        subsetHeight = subsetHeight / binning;
-
-        zShift.x = (float)(zShiftX/binning);
-        zShift.y = (float)(zShiftY/binning);		//actually shift in Z direction
-    }
-
-    volumeDimensions = novaCTF::Vec3ui(width,height,depth);
-    subsetStart=novaCTF::Vec2i(subsetWidth,subsetHeight);
+    // The sizes in voxels follow from the input stack (setupSampling)
 }
 
 ParameterSetup::~ParameterSetup()
@@ -453,6 +1021,11 @@ ParameterSetup::~ParameterSetup()
 novaCTF::Vec3ui ParameterSetup::VolumeDimensions()
 {
     return volumeDimensions;
+}
+
+novaCTF::Vec2ui ParameterSetup::AlignedImageDimensions()
+{
+    return alignedImageDimensions;
 }
 
 string ParameterSetup::InputStackName()
@@ -475,14 +1048,15 @@ float ParameterSetup::XAxisTilt()
     return xAxisTilt;
 }
 
+// The axis offset is given in unbinned pixels
 novaCTF::Vec2f ParameterSetup::Offset()
 {
-    return offset;
+    return novaCTF::Vec2f(offset.x,offset.y/unbinnedPixelsPerVoxel);
 }
 
-string ParameterSetup::SkipProjections()
+std::set<unsigned int> ParameterSetup::ExcludedProjections()
 {
-    return skipProjections;
+    return excludedProjections;
 }
 
 novaCTF::Vec2f ParameterSetup::ZShift()
@@ -490,9 +1064,9 @@ novaCTF::Vec2f ParameterSetup::ZShift()
     return zShift;
 }
 
-novaCTF::Vec2i ParameterSetup::SubsetStart()
+novaCTF::Vec2f ParameterSetup::ShiftAsGiven()
 {
-    return subsetStart;
+    return novaCTF::Vec2f(zShiftX,zShiftY);
 }
 
 unsigned int ParameterSetup::OutputMode()
@@ -503,11 +1077,6 @@ unsigned int ParameterSetup::OutputMode()
 bool ParameterSetup::UseRadialFilter()
 {
     return useRadialFilter;
-}
-
-bool ParameterSetup::LogarithmizeData()
-{
-    return logarithmizeData;
 }
 
 novaCTF::VolumeThickness ParameterSetup::VolumeThicknessType()
@@ -546,26 +1115,30 @@ float ParameterSetup::PixelSize()
     return pixelSize;
 }
 
-string ParameterSetup::Algorithm()
+// The values below are set by setupSampling
+float ParameterSetup::ReconstructionPixelSize()
 {
-    return algorithmType;
+    return reconstructionPixelSize;
+}
+
+float ParameterSetup::StackPixelSize()
+{
+    return stackPixelSize;
+}
+
+float ParameterSetup::StackScale()
+{
+    return stackScale;
+}
+
+float ParameterSetup::UnbinnedPixelsPerVoxel()
+{
+    return unbinnedPixelsPerVoxel;
 }
 
 float ParameterSetup::ScalingOffset()
 {
     return scalingOffset;
-}
-
-
-bool ParameterSetup::WriteOutDefocusSlices()
-{
-    return writeOutDefocusSlices;
-}
-
-
-unsigned int ParameterSetup::NumberOfInputStacks()
-{
-    return numberOfInputStacks;
 }
 
 string ParameterSetup::DefocusFile()
@@ -575,15 +1148,34 @@ string ParameterSetup::DefocusFile()
 
 string ParameterSetup::DefocusFileFormat()
 {
+    if(defocusFileFormat.empty())
+    {
+        cout << "DefocusFileFormat (ctffind4, ctffind5, gctf or text) has to be set!" << endl << endl;
+        exit(EXIT_FAILURE);
+    }
+
     return defocusFileFormat;
 }
 
+string ParameterSetup::AlignmentFile()
+{
+    return alignmentFile;
+}
+
+string ParameterSetup::DoseFile()
+{
+    return doseFile;
+}
 
 bool ParameterSetup::Use3DCTF()
 {
     return use3DCTF;
 }
 
+bool ParameterSetup::UseGPU()
+{
+    return useGPU;
+}
 
 bool ParameterSetup::FilterProjections()
 {
@@ -606,11 +1198,6 @@ bool ParameterSetup::UseAdditionalShift()
 novaCTF::VolumeRotation ParameterSetup::StackOrientation()
 {
     return stackOrientation;
-}
-
-bool ParameterSetup::KeepFilesOpen()
-{
-    return keepFilesOpen;
 }
 
 int ParameterSetup::Binning()
@@ -669,4 +1256,124 @@ float ParameterSetup::EdgeFill()
 bool ParameterSetup::UseSteepRampFilter()
 {
     return useSteepRampFilter;
+}
+
+string ParameterSetup::InputMode()
+{
+    return inputMode;
+}
+
+string ParameterSetup::WarpXml()
+{
+    return warpXml;
+}
+
+int ParameterSetup::GPUBlockSize()
+{
+    return gpuBlockSize;
+}
+
+bool ParameterSetup::UseOverlapWeighting()
+{
+    return useOverlapWeighting;
+}
+
+int ParameterSetup::OverlapWeightingType()
+{
+    return overlapWeightingType;
+}
+
+float ParameterSetup::OverlapWeightingFactor()
+{
+    return overlapWeightingFactor;
+}
+
+string ParameterSetup::DoseWeighting()
+{
+    return doseWeighting;
+}
+
+string ParameterSetup::DenoisingHalves()
+{
+    return denoisingHalves;
+}
+
+string ParameterSetup::InputStackNameEven()
+{
+    return inputStackNameEven;
+}
+
+string ParameterSetup::InputStackNameOdd()
+{
+    return inputStackNameOdd;
+}
+
+int ParameterSetup::LocalModelSpacing()
+{
+    return localModelSpacing;
+}
+
+bool ParameterSetup::UsePixelSizeFromHeader()
+{
+    return usePixelSizeFromHeader;
+}
+
+string ParameterSetup::LocalAlignmentFile()
+{
+    return localAlignmentFile;
+}
+
+string ParameterSetup::ZFactorFile()
+{
+    return zFactorFile;
+}
+
+string ParameterSetup::ParticleFile()
+{
+    return particleFile;
+}
+
+string ParameterSetup::ParticleFileFormat()
+{
+    return particleFileFormat;
+}
+
+float ParameterSetup::CoordinatePixelSize()
+{
+    return coordinatePixelSize;
+}
+
+string ParameterSetup::Tomogram()
+{
+    return tomogram;
+}
+
+int ParameterSetup::SubtomoSize()
+{
+    return subtomoSize;
+}
+
+string ParameterSetup::SubtomoName()
+{
+    return subtomoName;
+}
+
+string ParameterSetup::SubtomoFormat()
+{
+    return subtomoFormat;
+}
+
+int ParameterSetup::JobCount()
+{
+    return jobCount;
+}
+
+int ParameterSetup::JobIndex()
+{
+    return jobIndex;
+}
+
+int ParameterSetup::FlipHandedness()
+{
+    return flipHandedness;
 }

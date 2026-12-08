@@ -4,41 +4,46 @@
 #include "projectionSet.h"
 #include "microscopeGeometry.h"
 #include "defocusFileFormats.h"
+#include "pipelineKernels.h"
+#include "tiltSeries.h"
 
 using namespace std;
 using namespace novaCTF;
 
 
+/* Defocus of each defocus plane of the 3D-CTF correction: the measured defocus shifted by the position of the plane
+ * along the beam. Plane 0 is the plane closest to the source (as the first input stack of the previous workflow).
+ */
 class Defocus
 {
 public:
 
-	Defocus(ParameterSetup& aParams);
+	Defocus(ParameterSetup& aParams, Geometry& aGeometry, TiltSeries& aTiltSeries);
 	~Defocus();
 
 	void run();
 
+	unsigned int getNumberOfPlanes();
+	novaCTF::PlaneDefocus getPlaneDefocus(unsigned int aProjectionIndex, unsigned int aPlaneIndex);
+
+	// Values read from the defocus file in Angstroms: defocus #1, defocus #2, astigmatism angle, phase shift
+	vector<vector<float>>& getFileValues();
+
 private:
 
-	MRCStack* inputStack;
 	ParameterSetup params;
-	ProjectionSet* projSet;
-	Geometry* microscopeGeometry;
+	Geometry& microscopeGeometry;
 
 	void calculateDefocus();
-	string generateFilename(string originalFilename, unsigned int number);
 	void readDefocusFile();
-	void writeDefocusFiles();
 	void computeCompleteAdditionalShift();
 
-	Vec3ui sliceDimensions;
-	unsigned int numberOfInputStacks;
-	unsigned int numberOfFileValues;
+	unsigned int numberOfProjections;
+	unsigned int numberOfPlanes;
 	string defocusFileFormat;
 
 	vector<vector<float>> defocusFileValues;
 	vector<vector<vector<float>>> newDefocusValues;
 
 	float completeDefocusZShift;
-	DefocusFileFormat* defFile;
 };
